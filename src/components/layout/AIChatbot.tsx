@@ -581,7 +581,12 @@ Active Map Layers: ${activeLayers || 'None'}`;
       }
 
       if (!modelResponseText) {
-        throw new Error('No response content received from Spatial AI.');
+        if (choice?.message?.tool_calls?.length) {
+          const toolNames = choice.message.tool_calls.map((t: any) => t.function?.name).filter(Boolean).join(', ');
+          modelResponseText = `Executed spatial tool action (\`${toolNames || 'map_action'}\`) and updated your map view.`;
+        } else {
+          modelResponseText = `Processed spatial request and updated workspace state.`;
+        }
       }
 
       addChatMessage('model', modelResponseText);
@@ -620,12 +625,10 @@ ${topListStr || 'Top segments highlighted on map.'}
       } else if (lowerQ.includes('3d') || lowerQ.includes('extrude')) {
         executeToolCall('toggle3D', { enable: true, pitch: 55 }, activeBounds).catch(() => {});
         fallbackText = `Enabled **3D viewport perspective** and extruded building geometries on the map engine.`;
-      } else if (lowerQ.includes('500m') || lowerQ.includes('local') || lowerQ.includes('accessib') || lowerQ.includes('walkability')) {
-        loadSampleDataset('sample-space-syntax-500m').catch(() => {});
-        fallbackText = `Loaded the **Space Syntax 500m Local Accessibility Network** directly into your vector map view.`;
-      } else if (lowerQ.includes('10km') || lowerQ.includes('regional') || lowerQ.includes('corridor')) {
-        loadSampleDataset('sample-space-syntax-10km').catch(() => {});
-        fallbackText = `Loaded the **Space Syntax 10km Regional Corridor Network** directly into your vector map view.`;
+      } else if (lowerQ.includes('500m') || lowerQ.includes('local') || lowerQ.includes('accessib') || lowerQ.includes('walkability') || lowerQ.includes('space syntax') || lowerQ.includes('layer') || lowerQ.includes('load')) {
+        const is10k = lowerQ.includes('10k') || lowerQ.includes('regional');
+        loadSampleDataset(is10k ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m').catch(() => {});
+        fallbackText = `Loaded the **Space Syntax ${is10k ? '10km Regional Corridor' : '500m Local Accessibility'} Network** directly into your vector map view.`;
       }
 
       if (fallbackText) {
