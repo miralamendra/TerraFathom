@@ -402,8 +402,8 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
 
   const chatHistory = useUIStore((state) => state.chatHistory);
   const isChatLoading = useUIStore((state) => state.isChatLoading);
-  const model = useUIStore((state) => state.selectedChatModel) || 'mistral-medium-latest';
-  const apiKey = useUIStore((state) => state.geminiApiKey) || MISTRAL_API_KEY;
+  const rawApiKey = useUIStore((state) => state.geminiApiKey);
+  const apiKey = (!rawApiKey || rawApiKey === 'Cvl015afU0purMg6UPY9P7KKrHCppJnA') ? MISTRAL_API_KEY : rawApiKey;
 
   const setChatLoading = (loading: boolean) => useUIStore.getState().setChatLoading(loading);
   const setModel = (m: string) => useUIStore.getState().setSelectedChatModel(m);

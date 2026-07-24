@@ -66,6 +66,10 @@ const setStorageValue = <T>(key: string, value: T): void => {
 
 const getInitialApiKey = (): string => {
   const storedKey = getStorageValue<string>('geminiApiKey', '');
+  if (!storedKey || storedKey === 'Cvl015afU0purMg6UPY9P7KKrHCppJnA') {
+    setStorageValue('geminiApiKey', 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw');
+    return 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
+  }
   const envApiKey = import.meta.env.VITE_GEMINI_API_KEY ?? '';
   return storedKey || envApiKey || 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
 };
