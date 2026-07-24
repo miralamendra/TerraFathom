@@ -176,6 +176,17 @@ class EarthEngineMapResponse(BaseModel):
     source: str
 
 
+class OSMBuildingsRequest(BaseModel):
+    bbox: BBoxSchema
+
+
+class OSMBuildingsResponse(BaseModel):
+    success: bool
+    geojson: dict[str, Any]
+    count: int
+    source: str
+
+
 # ── Segment Query Schemas ─────────────────────────────────────────────────────
 
 
@@ -198,6 +209,5 @@ class SegmentQueryResponse(BaseModel):
     layer: str
     metric: str
     results: list[SegmentQueryResultItem]
-
 
 

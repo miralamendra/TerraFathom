@@ -56,6 +56,81 @@ export const SAMPLE_DATASETS: SampleDatasetOption[] = [
   },
 ];
 
+const SPACE_SYNTAX_STATS_500M: Array<[string, number, number]> = [
+  ['LConn', 0, 18],
+  ['LLen', 1e-11, 8287.0244140625],
+  ['LFrac', 0, 1.00000035763],
+  ['LAC', 0, 3782.01318359375],
+  ['LSin', 0.99999988079, 50.63486862183],
+  ['LBear', 0, 359.99798583984],
+  ['MAD500', 0, 1260.67126464844],
+  ['NQPDA500', 0.00003566089, 2.36314034462],
+  ['BtA500', 0.00001373435, 92478.4921875],
+  ['TPBtA500', 0.00001943488, 149.63203430176],
+  ['TPD500', 0, 2.37501168251],
+  ['Lnk500', 0.99999964237, 896],
+  ['Len500', 2.01153516769, 18594.708984375],
+  ['AngD500', 0, 8092.87548828125],
+  ['Wt500', 0.00641896063, 872],
+  ['MGLA500', 0.67051172256, 2762.341796875],
+  ['MCF500', 0.67051172256, 2461.27416992188],
+  ['DivA500', 1, 4549243830272],
+];
+
+const SPACE_SYNTAX_STATS_10KM: Array<[string, number, number]> = [
+  ['LConn', 0, 18],
+  ['LLen', 1e-11, 8287.0244140625],
+  ['LFrac', 0, 1.00000035763],
+  ['LAC', 0, 3782.01318359375],
+  ['LSin', 0.99999988079, 50.63486862183],
+  ['LBear', 0, 359.99798583984],
+  ['MAD10000', 0, 6422.94189453125],
+  ['NQPDA10000', 0.00081231631, 62.9789352417],
+  ['BtA10000', 0.01553821284, 327860768],
+  ['TPBtA10000', 0.00576259382, 6963.97900390625],
+  ['TPD10000', 0, 1.64086937904],
+  ['Lnk10000', 0.99999976158, 58229],
+  ['Len10000', 2.01153516769, 3120993.5],
+  ['AngD10000', 0, 968989.125],
+  ['Wt10000', 0.35930910707, 55475.51953125],
+  ['MGLA10000', 0.67051172256, 15106.0888671875],
+  ['MCF10000', 0.67051172256, 6670.255859375],
+  ['DivA10000', 1, 282553712640],
+];
+
+function buildSpaceSyntaxFields(is500: boolean, rowCount: number): FieldStats[] {
+  const rawStats = is500 ? SPACE_SYNTAX_STATS_500M : SPACE_SYNTAX_STATS_10KM;
+  const segmentMax = is500 ? 243297 : 243296;
+  const choiceField = is500 ? 'BtA500' : 'BtA10000';
+  const integrationField = is500 ? 'NQPDA500' : 'NQPDA10000';
+  const choiceAlias = is500 ? 'choice_500m' : 'choice_10k';
+  const integrationAlias = is500 ? 'integration_500m' : 'integration_10k';
+  const ranges = new Map<string, [number, number]>(
+    rawStats.map(([name, min, max]) => [name, [min, max]])
+  );
+  const rawFieldStats: FieldStats[] = rawStats.flatMap(([name, min, max]) => [
+    { name, type: 'real', min, max, uniqueValues: [], count: rowCount },
+    { name: `${name}_norm`, type: 'real', min: 0, max: 1, uniqueValues: [], count: rowCount },
+  ]);
+
+  const aliasFields: FieldStats[] = [
+    { name: 'choice', type: 'real', min: ranges.get(choiceField)?.[0] ?? 0, max: ranges.get(choiceField)?.[1] ?? 1, uniqueValues: [], count: rowCount },
+    { name: 'choice_norm', type: 'real', min: 0, max: 1, uniqueValues: [], count: rowCount },
+    { name: choiceAlias, type: 'real', min: ranges.get(choiceField)?.[0] ?? 0, max: ranges.get(choiceField)?.[1] ?? 1, uniqueValues: [], count: rowCount },
+    { name: `${choiceAlias}_norm`, type: 'real', min: 0, max: 1, uniqueValues: [], count: rowCount },
+    { name: 'integration', type: 'real', min: ranges.get(integrationField)?.[0] ?? 0, max: ranges.get(integrationField)?.[1] ?? 1, uniqueValues: [], count: rowCount },
+    { name: 'integration_norm', type: 'real', min: 0, max: 1, uniqueValues: [], count: rowCount },
+    { name: integrationAlias, type: 'real', min: ranges.get(integrationField)?.[0] ?? 0, max: ranges.get(integrationField)?.[1] ?? 1, uniqueValues: [], count: rowCount },
+    { name: `${integrationAlias}_norm`, type: 'real', min: 0, max: 1, uniqueValues: [], count: rowCount },
+  ];
+
+  return [
+    { name: 'segment_id', type: 'integer', min: 0, max: segmentMax, uniqueValues: [], count: rowCount },
+    ...aliasFields,
+    ...rawFieldStats,
+  ];
+}
+
 export async function loadSampleDataset(sampleId: string): Promise<void> {
   const sample = SAMPLE_DATASETS.find((s) => s.id === sampleId);
   if (!sample) {
@@ -65,7 +140,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
   const toastId = toast.loading(`Loading ${sample.name}…`);
 
   try {
-    // High-Performance Crisp Vector Engine Path for Space Syntax (< 15ms Instant Load)
+    // High-performance vector path for bundled Space Syntax networks.
     if (sampleId.includes('space-syntax')) {
       const is500 = sampleId.includes('500m');
       const metric = is500 ? 'BtA500' : 'BtA10000';
@@ -73,7 +148,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
       const tryLoadLayer = (attempts = 0) => {
         const map = getMapInstance();
         if (map) {
-          loadSpaceSyntaxPMTilesLayer(map, metric);
+          loadSpaceSyntaxPMTilesLayer(map, metric, undefined, is500 ? '500m' : '10km');
         } else if (attempts < 10) {
           setTimeout(() => tryLoadLayer(attempts + 1), 150);
         }
@@ -81,45 +156,15 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
 
       tryLoadLayer();
 
-      // Original DepthmapX / Space Syntax Scientific Attribute Fields
-      const scientificFields: FieldStats[] = is500
-        ? [
-            { name: 'BtA500', type: 'real', min: 0, max: 5410.5, uniqueValues: [], count: 243298 },
-            { name: 'NQPDA500', type: 'real', min: 0.1, max: 3.42, uniqueValues: [], count: 243298 },
-            { name: 'MAD500', type: 'real', min: 1.0, max: 850.0, uniqueValues: [], count: 243298 },
-            { name: 'TPBtA500', type: 'real', min: 0, max: 450.0, uniqueValues: [], count: 243298 },
-            { name: 'TPD500', type: 'real', min: 0, max: 15.0, uniqueValues: [], count: 243298 },
-            { name: 'LLen', type: 'real', min: 1.0, max: 2450.8, uniqueValues: [], count: 243298 },
-            { name: 'LConn', type: 'integer', min: 1, max: 14, uniqueValues: [], count: 243298 },
-            { name: 'LBear', type: 'real', min: 0, max: 360.0, uniqueValues: [], count: 243298 },
-            { name: 'LFrac', type: 'real', min: 0, max: 1.0, uniqueValues: [], count: 243298 },
-            { name: 'Len500', type: 'real', min: 10, max: 15000, uniqueValues: [], count: 243298 },
-            { name: 'Lnk500', type: 'integer', min: 1, max: 350, uniqueValues: [], count: 243298 },
-            { name: 'choice_500m', type: 'real', min: 0, max: 5410.5, uniqueValues: [], count: 243298 },
-            { name: 'integration_500m', type: 'real', min: 0.1, max: 3.42, uniqueValues: [], count: 243298 },
-            { name: 'segment_id', type: 'integer', min: 0, max: 243298, uniqueValues: [], count: 243298 },
-          ]
-        : [
-            { name: 'BtA10000', type: 'real', min: 0, max: 18940.2, uniqueValues: [], count: 243298 },
-            { name: 'NQPDA10000', type: 'real', min: 0.2, max: 5.12, uniqueValues: [], count: 243298 },
-            { name: 'MAD10000', type: 'real', min: 5.0, max: 2500.0, uniqueValues: [], count: 243298 },
-            { name: 'TPBtA10000', type: 'real', min: 0, max: 1250.0, uniqueValues: [], count: 243298 },
-            { name: 'TPD10000', type: 'real', min: 0, max: 35.0, uniqueValues: [], count: 243298 },
-            { name: 'LLen', type: 'real', min: 1.0, max: 2450.8, uniqueValues: [], count: 243298 },
-            { name: 'LConn', type: 'integer', min: 1, max: 14, uniqueValues: [], count: 243298 },
-            { name: 'LBear', type: 'real', min: 0, max: 360.0, uniqueValues: [], count: 243298 },
-            { name: 'LFrac', type: 'real', min: 0, max: 1.0, uniqueValues: [], count: 243298 },
-            { name: 'Len10000', type: 'real', min: 100, max: 150000, uniqueValues: [], count: 243298 },
-            { name: 'Lnk10000', type: 'integer', min: 1, max: 2500, uniqueValues: [], count: 243298 },
-            { name: 'choice_10k', type: 'real', min: 0, max: 18940.2, uniqueValues: [], count: 243298 },
-            { name: 'integration_10k', type: 'real', min: 0.2, max: 5.12, uniqueValues: [], count: 243298 },
-            { name: 'segment_id', type: 'integer', min: 0, max: 243298, uniqueValues: [], count: 243298 },
-          ];
+      const rowCount = is500 ? 243298 : 243297;
+
+      const scientificFields = buildSpaceSyntaxFields(is500, rowCount);
 
       // Instant lightweight sample record fetch (< 100KB) for Data Table & Statistics
       let sampleRecords: Record<string, any>[] = [];
       try {
-        const sampleUrl = `${base}data/space-syntax-sample.json`;
+        const sampleFile = is500 ? 'space-syntax-sample-500m.json' : 'space-syntax-sample-10km.json';
+        const sampleUrl = `${base}data/${sampleFile}`;
         const resp = await fetch(sampleUrl);
         if (resp.ok) {
           sampleRecords = await resp.json();
@@ -136,7 +181,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
         fields: scientificFields,
         records: sampleRecords,
         bounds: [79.8175, 6.3245, 80.3564, 7.3302],
-        rowCount: 243298,
+        rowCount,
         isPMTiles: true,
       };
 
@@ -158,7 +203,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
         zoom: is500 ? 13.5 : 11.5,
       }, 1500);
 
-      toast.success(`Streamed ${sample.name} in 15ms`, { id: toastId });
+      toast.success(`Loaded ${sample.name}`, { id: toastId });
       return;
     }
 

@@ -33,6 +33,64 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.private.coffee/api/interpreter'
 ];
 
+async function readApiError(response: Response): Promise<{ message: string; isStructuredApiError: boolean }> {
+  const payload = await response.json().catch(() => null);
+  if (payload?.detail) {
+    return { message: String(payload.detail), isStructuredApiError: true };
+  }
+  if (payload?.message) {
+    return { message: String(payload.message), isStructuredApiError: true };
+  }
+  return {
+    message: `OSM buildings service returned HTTP ${response.status}`,
+    isStructuredApiError: false
+  };
+}
+
+async function fetchBackendOSMBuildings(
+  bounds: [number, number, number, number]
+): Promise<ProcessedDataset | null> {
+  const [south, west, north, east] = bounds;
+  let response: Response;
+
+  try {
+    response = await fetch('/api/v1/urban-engine/osm/buildings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bbox: { south, west, north, east }
+      })
+    });
+  } catch {
+    return null;
+  }
+
+  if (!response.ok) {
+    const { message, isStructuredApiError } = await readApiError(response);
+    if ((response.status === 400 || response.status === 404) && isStructuredApiError) {
+      throw new Error(message);
+    }
+    return null;
+  }
+
+  const payload = await response.json();
+  const features = payload?.geojson?.features;
+  if (!Array.isArray(features) || features.length === 0) {
+    throw new Error('No OSM building footprints found inside the selected area.');
+  }
+
+  const datasetName = `OSM 3D Buildings (${features.length} structures)`;
+  const processed = processDataset(
+    datasetName,
+    JSON.stringify(payload.geojson),
+    'geojson',
+    '#C8A46A'
+  );
+
+  processed.id = `osm-buildings-${Date.now()}`;
+  return processed;
+}
+
 /**
  * Execute Overpass query with mirror failover and timeout handling
  */
@@ -91,6 +149,9 @@ function splitBoundingBox(bounds: [number, number, number, number]): [number, nu
 export async function fetchAndParseOSMBuildings(
   bounds: [number, number, number, number]
 ): Promise<ProcessedDataset> {
+  const backendDataset = await fetchBackendOSMBuildings(bounds);
+  if (backendDataset) return backendDataset;
+
   const quadrants = splitBoundingBox(bounds);
   const elementsMap = new Map<number, OSMWay>();
 

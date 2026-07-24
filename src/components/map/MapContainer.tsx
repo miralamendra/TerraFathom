@@ -10,7 +10,7 @@ import { useMapTooltip } from '@/hooks/use-map-tooltip';
 import { toast } from 'sonner';
 
 import { setMapInstance } from '@/core/map/map-instance';
-import { registerPMTilesProtocol, prefetchSpaceSyntaxDatasets, loadSpaceSyntaxPMTilesLayer } from '@/services/space-syntax-pmtiles';
+import { registerPMTilesProtocol, prefetchSpaceSyntaxDatasets } from '@/services/space-syntax-pmtiles';
 
 // Register PMTiles protocol once using documented API and start background dataset prefetch
 registerPMTilesProtocol();
@@ -138,8 +138,8 @@ export function MapContainer() {
         const rowId = typeof props.__id === 'number' ? props.__id : (props.segment_id ?? props.ID ?? props.id);
         if (rowId !== undefined) {
           useUIStore.setState({ selectedRowIndex: Number(rowId), bottomDrawerOpen: true });
-          const metricVal = props.choice_500m || props.choice_10k || props.choice || props.integration || props.BtA500 || 0;
-          toast.success(`Selected Road Segment #${rowId} (Metric: ${Number(metricVal).toFixed(2)})`);
+          const metricVal = props.choice_500m_norm ?? props.choice_10k_norm ?? props.choice_norm ?? props.integration_norm ?? props.BtA500_norm ?? props.BtA10000_norm ?? 0;
+          toast.success(`Selected Road Segment #${rowId} (Normalized Metric: ${Number(metricVal).toFixed(3)})`);
         }
       }
     };
@@ -167,7 +167,6 @@ export function MapContainer() {
 
     const onMapReady = () => {
       attachListeners();
-      loadSpaceSyntaxPMTilesLayer(map);
     };
 
     if (map.isStyleLoaded()) {
@@ -180,7 +179,7 @@ export function MapContainer() {
     map.on('idle', attachListeners);
 
     return () => {
-      map.off('styledata', attachListeners);
+      map.off('styledata', onMapReady);
       map.off('idle', attachListeners);
       targetLayers.forEach(lId => {
         try {

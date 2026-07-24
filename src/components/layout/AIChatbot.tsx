@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Trash2, ArrowUp, Square, MousePointerClick, X, Info } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useUIStore } from '@/stores/ui-store';
 import { useDataStore } from '@/stores/data-store';
@@ -21,7 +21,7 @@ interface AIChatbotProps {
   fullPanelMode?: boolean;
 }
 
-const MISTRAL_API_KEY = 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
+const MISTRAL_API_KEY = import.meta.env.VITE_MISTRAL_API_KEY || import.meta.env.VITE_GEMINI_API_KEY || 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
 
 const MISTRAL_TOOLS = [
   {
@@ -108,7 +108,7 @@ const MISTRAL_TOOLS = [
         type: 'object',
         properties: {
           colorField: { type: 'string' },
-          colorPalette: { type: 'string', enum: ['space-syntax', 'viridis', 'magma', 'plasma', 'warm-brass', 'cool-blue', 'red-blue'] },
+          colorPalette: { type: 'string', enum: ['space-syntax', 'turbo', 'viridis', 'magma', 'plasma', 'warmth', 'cool', 'redBlue'] },
           colorScale: { type: 'string', enum: ['quantile', 'quantize', 'linear'] }
         }
       }
@@ -149,6 +149,24 @@ const flushPendingToolActions = () => {
       if (action) action();
     }
   }
+};
+
+const normalizePaletteId = (paletteId?: string): string | undefined => {
+  if (!paletteId) return undefined;
+  const aliases: Record<string, string> = {
+    'cool-blue': 'cool',
+    'blue-cool': 'cool',
+    'red-blue': 'redBlue',
+    redblue: 'redBlue',
+    'warm-brass': 'warmth',
+    warm: 'warmth',
+    standard: 'space-syntax',
+  };
+  return aliases[paletteId] || aliases[paletteId.toLowerCase()] || paletteId;
+};
+
+const normalizeMetricFieldId = (fieldId?: string): string | undefined => {
+  return fieldId;
 };
 
 const cleanMessageText = (text: string) => {
@@ -274,8 +292,8 @@ const executeToolCall = async (
 
     case 'styleByMetric': {
       const config: Record<string, any> = {};
-      if (args.colorField) config.colorField = args.colorField;
-      if (args.colorPalette) config.colorPalette = args.colorPalette;
+      if (args.colorField) config.colorField = normalizeMetricFieldId(args.colorField);
+      if (args.colorPalette) config.colorPalette = normalizePaletteId(args.colorPalette);
       if (args.colorScale) config.colorScale = args.colorScale;
 
       useLayerStore.getState().layers.forEach((l) => {
@@ -291,14 +309,23 @@ const executeToolCall = async (
 
     case 'fetchOSMBuildings': {
       try {
-        const ds = await fetchAndParseOSMBuildings(activeBounds);
+        const [west, south, east, north] = activeBounds;
+        const ds = await fetchAndParseOSMBuildings([south, west, north, east]);
         useDataStore.getState().addDataset(ds);
         useLayerStore.getState().addLayer(ds.id, 'geojson', ds.name, {
           extruded: true,
+          geojsonElevationField: 'height',
           elevationScale: 1.0,
-          fillColor: [200, 164, 106]
+          fillColor: [200, 164, 106],
+          strokeColor: [43, 43, 43],
+          strokeWidth: 1,
+          opacity: 0.8,
+          blendMode: 'normal'
         });
         useMapStore.setState({ is3D: true });
+        useUIStore.getState().setSelectedDatasetId(ds.id);
+        useUIStore.getState().setSelectionCoordinates([]);
+        useUIStore.getState().setSelectionMode('none');
         useMapStore.getState().animateViewport({ pitch: 55 }, 1200);
         toast.success(`Loaded 3D Buildings for current viewport`);
         return { success: true, data: { name: ds.name, count: ds.rowCount } };
@@ -323,6 +350,134 @@ const executeToolCall = async (
     default:
       return { success: false, error: `Unknown tool '${toolName}'` };
   }
+};
+
+const parseRequestedCount = (query: string, fallback = 10): number => {
+  const match = query.match(/\b(?:top|first|best|worst|highest|lowest)\s*(\d{1,3})\b/i);
+  if (!match) return fallback;
+  return Math.max(1, Math.min(100, Number(match[1])));
+};
+
+const inferSpaceSyntaxLayer = (query: string): '500m' | '10km' => {
+  if (/\b(10\s*k|10km|10000|regional|vehicle|transit|through[-\s]?movement)\b/i.test(query)) {
+    return '10km';
+  }
+  return '500m';
+};
+
+const inferSpaceSyntaxMetric = (query: string): string => {
+  if (/\b(nqpda|normalized)\b/i.test(query)) {
+    return inferSpaceSyntaxLayer(query) === '10km' ? 'nqpda10000' : 'nqpda500';
+  }
+  if (/\b(choice|betweenness|bta|through[-\s]?movement)\b/i.test(query)) {
+    return 'choice';
+  }
+  if (/\b(integration|integrated|accessibility|reachable|walkability)\b/i.test(query)) {
+    return 'integration';
+  }
+  return 'integration';
+};
+
+const inferPaletteConfig = (query: string): Record<string, string> => {
+  const config: Record<string, string> = {};
+  if (/\b(viridis)\b/i.test(query)) config.colorPalette = 'viridis';
+  if (/\b(magma)\b/i.test(query)) config.colorPalette = 'magma';
+  if (/\b(plasma)\b/i.test(query)) config.colorPalette = 'plasma';
+  if (/\b(turbo)\b/i.test(query)) config.colorPalette = 'turbo';
+  if (/\b(blue|cool)\b/i.test(query)) config.colorPalette = 'cool';
+  if (/\b(warm|yellow[-\s]?red)\b/i.test(query)) config.colorPalette = 'warmth';
+  if (/\b(red[-\s]?blue|diverging)\b/i.test(query)) config.colorPalette = 'redBlue';
+  if (/\b(linear)\b/i.test(query)) config.colorScale = 'linear';
+  if (/\b(quantize|stepped|bins?)\b/i.test(query)) config.colorScale = 'quantize';
+  if (/\b(quantile)\b/i.test(query)) config.colorScale = 'quantile';
+  if (/\b(choice|betweenness|bta)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000' : 'BtA500';
+  if (/\b(integration|accessibility|walkability)\b/i.test(query)) config.colorField = 'integration';
+  if (/\b(nqpda)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'NQPDA10000' : 'NQPDA500';
+  return config;
+};
+
+const runLocalSpatialCommand = async (
+  promptText: string,
+  activeBounds: [number, number, number, number],
+  hasSelectedArea = false
+): Promise<string | null> => {
+  const query = promptText.trim();
+  const lowerQ = query.toLowerCase();
+
+  if (/\b(clear|reset|remove)\b/.test(lowerQ) && /\b(selection|highlight|selected|result)\b/.test(lowerQ)) {
+    await executeToolCall('clearSelection', {}, activeBounds);
+    return 'Cleared current selections, highlighted segments, and spatial query overlays.';
+  }
+
+  if (/\b(osm|building|buildings|3d\s*buildings?|building layer)\b/.test(lowerQ) &&
+      /\b(load|show|fetch|add|open|get|request|import|create|area|selected|rectangle)\b/.test(lowerQ)) {
+    if (!hasSelectedArea) {
+      return 'Select a rectangle on the map first, then ask me to load OSM buildings for the selected area.';
+    }
+
+    const toolRes = await executeToolCall('fetchOSMBuildings', {}, activeBounds);
+    if (!toolRes.success) {
+      return `I tried to load OSM buildings for the active selected area, but the query failed: ${toolRes.error}.`;
+    }
+    return 'Loaded OSM building footprints for the active selected area and added them as an extruded 3D building layer.';
+  }
+
+  if (/\b(3d|three[-\s]?d|extrude|buildings?)\b/.test(lowerQ) && /\b(enable|turn on|show|extrude|tilt)\b/.test(lowerQ)) {
+    await executeToolCall('toggle3D', { enable: true, pitch: 55 }, activeBounds);
+    return 'Enabled 3D map perspective and extrusion for compatible layers.';
+  }
+
+  if (/\b(2d|flat)\b/.test(lowerQ) && /\b(disable|turn off|show|switch)\b/.test(lowerQ)) {
+    await executeToolCall('toggle3D', { enable: false }, activeBounds);
+    return 'Switched the map back to a flat 2D view.';
+  }
+
+  if (/\b(load|show|display|open)\b/.test(lowerQ) && /\b(space syntax|syntax layer|500m|10km|regional|local)\b/.test(lowerQ)) {
+    const layer = inferSpaceSyntaxLayer(query);
+    await executeToolCall('loadSampleDataset', {
+      sampleId: layer === '10km' ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m'
+    }, activeBounds);
+    return `Loaded the Space Syntax ${layer === '10km' ? '10km regional' : '500m local'} layer and connected it to the layer controls.`;
+  }
+
+  if (/\b(style|color|palette|scale|symbolize|visuali[sz]e)\b/.test(lowerQ)) {
+    const config = inferPaletteConfig(query);
+    if (Object.keys(config).length > 0) {
+      await executeToolCall('styleByMetric', config, activeBounds);
+      return `Updated the active layer styling with ${Object.entries(config).map(([k, v]) => `${k}: ${v}`).join(', ')}.`;
+    }
+  }
+
+  if (/\b(top|highest|lowest|rank|ranking|highlight|most|least)\b/.test(lowerQ) &&
+      /\b(segment|street|road|integration|integrated|choice|betweenness|accessibility|nqpda)\b/.test(lowerQ)) {
+    const layer = inferSpaceSyntaxLayer(query);
+    const metric = inferSpaceSyntaxMetric(query);
+    const n = parseRequestedCount(query);
+    const order = /\b(lowest|least|bottom|asc)\b/.test(lowerQ) ? 'asc' : 'desc';
+    const toolRes = await executeToolCall('get_top_segments', { metric, layer, n, order }, activeBounds);
+
+    if (!toolRes.success) {
+      return `I understood this as a ${layer} ${metric} segment ranking request, but the analytical segment service is unavailable: ${toolRes.error}.`;
+    }
+
+    const results = Array.isArray(toolRes.data) ? toolRes.data : [];
+    if (results.length === 0) {
+      return `No ${layer} segments were returned for metric ${metric}.`;
+    }
+
+    const topListStr = results.slice(0, 8).map((r: any, idx: number) => (
+      `${idx + 1}. **Segment #${r.segment_id}** - ${r.metric}: \`${Number(r.metric_value).toFixed(3)}\``
+    )).join('\n');
+
+    return `Ran a deterministic local segment query for **${metric}** on the **${layer}** network and highlighted the results on the map.\n\n${topListStr}`;
+  }
+
+  if (/\b(colombo)\b/.test(lowerQ) && /\b(go|fly|zoom|center|navigate)\b/.test(lowerQ)) {
+    await executeToolCall('flyToLocation', { latitude: 6.9271, longitude: 79.8612, zoom: 13.5, pitch: 0 }, activeBounds);
+    return 'Centered the map on Colombo, Sri Lanka.';
+  }
+
+  return null;
 };
 
 const extractSuggestedCommands = (text: string): string[] => {
@@ -351,10 +506,12 @@ const extractSuggestedCommands = (text: string): string[] => {
 
 const AssistantMessage = ({
   text,
-  onSelectCommand
+  onSelectCommand,
+  animate = false
 }: {
   text: string;
   onSelectCommand: (cmd: string) => void;
+  animate?: boolean;
 }) => {
   const cleanedText = cleanMessageText(text);
   const suggestedCommands = extractSuggestedCommands(text);
@@ -362,16 +519,75 @@ const AssistantMessage = ({
   const mainBodyText = cleanedText
     .replace(/(###?\s*(Try|Suggested Commands|Next Steps)[\s\S]*)/i, '')
     .trim();
+  const [visibleText, setVisibleText] = useState(animate ? '' : mainBodyText);
+
+  useEffect(() => {
+    if (!animate) {
+      setVisibleText(mainBodyText);
+      return;
+    }
+
+    let cancelled = false;
+    let visibleChars = 0;
+    const chunkSize = Math.max(2, Math.ceil(mainBodyText.length / 120));
+
+    const tick = () => {
+      if (cancelled) return;
+      visibleChars = Math.min(mainBodyText.length, visibleChars + chunkSize);
+      setVisibleText(mainBodyText.slice(0, visibleChars));
+      if (visibleChars < mainBodyText.length) {
+        window.setTimeout(tick, 12);
+      }
+    };
+
+    setVisibleText('');
+    window.setTimeout(tick, 35);
+    return () => {
+      cancelled = true;
+    };
+  }, [animate, mainBodyText]);
+
+  const isTyping = animate && visibleText.length < mainBodyText.length;
+  const markdownComponents: Components = {
+    p: ({ children }) => <p className="mb-3 last:mb-0 leading-relaxed">{children}</p>,
+    ul: ({ children }) => <ul className="my-3 list-disc space-y-1 pl-5">{children}</ul>,
+    ol: ({ children }) => <ol className="my-3 list-decimal space-y-1 pl-5">{children}</ol>,
+    li: ({ children }) => <li className="pl-1">{children}</li>,
+    h1: ({ children }) => <h3 className="mb-2 mt-1 text-base font-bold text-text-primary">{children}</h3>,
+    h2: ({ children }) => <h3 className="mb-2 mt-1 text-[15px] font-bold text-text-primary">{children}</h3>,
+    h3: ({ children }) => <h3 className="mb-2 mt-1 text-sm font-bold text-text-primary">{children}</h3>,
+    strong: ({ children }) => <strong className="font-semibold text-[#F4EFE5]">{children}</strong>,
+    code: ({ children, className }) => (
+      <code className={cn('rounded bg-white/[0.08] px-1 py-0.5 text-[0.92em] text-[#F2D28A]', className)}>
+        {children}
+      </code>
+    ),
+    pre: ({ children }) => (
+      <pre className="my-3 overflow-x-auto rounded-lg border border-white/[0.08] bg-black/35 p-3 text-xs leading-relaxed">
+        {children}
+      </pre>
+    ),
+    table: ({ children }) => (
+      <div className="my-3 overflow-x-auto rounded-lg border border-white/[0.08]">
+        <table className="min-w-full border-collapse text-xs">{children}</table>
+      </div>
+    ),
+    th: ({ children }) => <th className="border-b border-white/[0.08] bg-white/[0.04] px-2 py-1.5 text-left font-semibold">{children}</th>,
+    td: ({ children }) => <td className="border-b border-white/[0.05] px-2 py-1.5 align-top">{children}</td>,
+  };
 
   return (
-    <div className="flex flex-col gap-2 max-w-[90%] text-text-primary text-[15px] leading-[1.6]">
-      <div className="bg-[#1C1C1C] text-text-primary px-4 py-3 rounded-2xl rounded-tl-xs border border-white/[0.06] shadow-sm select-text prose prose-invert max-w-none">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-          {mainBodyText}
+    <div className="flex flex-col gap-2 max-w-[92%] text-text-primary text-[14px] leading-[1.65]">
+      <div className="bg-[#181818] text-text-primary px-4 py-3 rounded-2xl rounded-tl-[4px] border border-white/[0.07] shadow-sm select-text">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+          {visibleText || (animate ? ' ' : mainBodyText)}
         </ReactMarkdown>
+        {isTyping && (
+          <span className="ml-1 inline-block h-4 w-1.5 animate-pulse rounded-full bg-[#C8A46A] align-text-bottom" />
+        )}
       </div>
 
-      {suggestedCommands.length > 0 && (
+      {suggestedCommands.length > 0 && !isTyping && (
         <div className="mt-1 flex flex-col gap-1.5 pl-1">
           <span className="text-[10px] font-bold text-text-tertiary uppercase tracking-wider">
             Suggested Actions
@@ -404,7 +620,7 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
   const isChatLoading = useUIStore((state) => state.isChatLoading);
   const model = useUIStore((state) => state.selectedChatModel) || 'mistral-medium-latest';
   const rawApiKey = useUIStore((state) => state.geminiApiKey);
-  const apiKey = (!rawApiKey || rawApiKey === 'Cvl015afU0purMg6UPY9P7KKrHCppJnA') ? MISTRAL_API_KEY : rawApiKey;
+  const apiKey = rawApiKey || MISTRAL_API_KEY;
 
   const setChatLoading = (loading: boolean) => useUIStore.getState().setChatLoading(loading);
   const setModel = (m: string) => useUIStore.getState().setSelectedChatModel(m);
@@ -422,10 +638,10 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
   const selectedBbox: [number, number, number, number] | null =
     selectionCoords.length >= 2
       ? [
-          Math.min(selectionCoords[0][0], selectionCoords[1][0]),
-          Math.min(selectionCoords[0][1], selectionCoords[1][1]),
-          Math.max(selectionCoords[0][0], selectionCoords[1][0]),
-          Math.max(selectionCoords[0][1], selectionCoords[1][1])
+          Math.min(...selectionCoords.map((coord) => coord[0])),
+          Math.min(...selectionCoords.map((coord) => coord[1])),
+          Math.max(...selectionCoords.map((coord) => coord[0])),
+          Math.max(...selectionCoords.map((coord) => coord[1])),
         ]
       : null;
 
@@ -465,6 +681,20 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
     setChatLoading(true);
 
     try {
+      const localResponse = await runLocalSpatialCommand(promptText, activeBounds, Boolean(selectedBbox));
+      if (localResponse) {
+        addChatMessage('model', localResponse);
+        return;
+      }
+
+      if (!apiKey) {
+        addChatMessage(
+          'model',
+          'I can run map controls and deterministic spatial-analysis tools locally, but open-ended AI responses need a configured Mistral API key. Set `VITE_MISTRAL_API_KEY` for deployment or provide a key in the app settings.'
+        );
+        return;
+      }
+
       const datasetContext = Object.values(datasets).map((d) => (
         `- Dataset "${d.name}": format ${d.format}, ${d.rowCount} rows, columns: [${d.fields.map(f => f.name).join(', ')}]`
       )).join('\n');
@@ -474,7 +704,7 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
       )).join('\n');
 
       const selectionContext = selectedBbox
-        ? `Spatial Area Selection Active: South: ${selectedBbox[0].toFixed(4)}, West: ${selectedBbox[1].toFixed(4)}, North: ${selectedBbox[2].toFixed(4)}, East: ${selectedBbox[3].toFixed(4)}.`
+        ? `Spatial Area Selection Active: West: ${selectedBbox[0].toFixed(4)}, South: ${selectedBbox[1].toFixed(4)}, East: ${selectedBbox[2].toFixed(4)}, North: ${selectedBbox[3].toFixed(4)}.`
         : `Spatial Area Selection: None active (Map Center: Lat ${mapState.latitude.toFixed(4)}, Lon ${mapState.longitude.toFixed(4)}).`;
 
       const systemPrompt = `You are TerraFathom AI, an enterprise-grade spatial intelligence copilot for geospatial analytics, map visualization, spatial data processing, and urban network analysis.
@@ -495,7 +725,7 @@ GUIDELINES FOR RESPONDING & AMBIGUITY:
 - Tool Usage: Always execute structured tool calls for map interactions, segment queries, or viewport adjustments.
 
 CURRENT WORKSPACE CONTEXT:
-- Map Viewport: Lat ${mapState.latitude.toFixed(6)}, Lon ${mapState.longitude.toFixed(6)}, Zoom ${mapState.zoom.toFixed(2)}, Pitch ${mapState.pitch}°
+- Map Viewport: Lat ${mapState.latitude.toFixed(6)}, Lon ${mapState.longitude.toFixed(6)}, Zoom ${mapState.zoom.toFixed(2)}, Pitch ${mapState.pitch} degrees
 - 3D Projection: ${mapState.is3D ? 'Enabled' : 'Disabled'}
 ${selectionContext}
 Active Datasets: ${datasetContext || 'None'}
@@ -544,7 +774,12 @@ Active Map Layers: ${activeLayers || 'None'}`;
         for (const toolCall of choice.message.tool_calls) {
           const toolName = toolCall.function?.name;
           const rawArgs = toolCall.function?.arguments || {};
-          const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
+          let args: Record<string, any> = {};
+          try {
+            args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
+          } catch {
+            args = {};
+          }
 
           const toolResult = await executeToolCall(toolName, args, activeBounds);
 
@@ -653,10 +888,10 @@ ${topListStr || 'Top segments highlighted on map.'}
     : 'mistral-medium-latest';
 
   const onboardingPrompts = [
-    { label: "Show top 10 integrated streets (500m)", query: "Show top 10 most integrated streets in 500m network" },
-    { label: "Compare 500m local vs 10km regional", query: "Compare 500m local vs 10km regional network" },
-    { label: "Highlight top 5 by Choice value", query: "Highlight top 5 segments by Choice value" },
-    { label: "Enable 3D view & extrude buildings", query: "Enable 3D view and extrude buildings" }
+    { label: "Load 500m Syntax", query: "Load 500m space syntax layer" },
+    { label: "Load 10km Syntax", query: "Load 10km space syntax layer" },
+    { label: "Style By Choice", query: "Style space syntax by choice with quantile scale" },
+    { label: "Load Buildings", query: "Load OSM buildings for selected area" }
   ];
 
   return (
@@ -747,31 +982,36 @@ ${topListStr || 'Top segments highlighted on map.'}
               </div>
             </div>
           ) : (
-            chatHistory.map((msg, idx) => (
-              <div
-                key={idx}
-                className={`flex flex-col gap-1.5 ${
-                  msg.role === 'user' ? 'items-end' : 'items-start'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 px-1">
-                  <span className="text-[10px] uppercase font-bold tracking-wider text-text-tertiary select-none">
-                    {msg.role === 'user' ? 'You' : 'TerraFathom AI'}
-                  </span>
-                </div>
-                
-                {msg.role === 'user' ? (
-                  <div className="bg-[#2A2A2A] text-text-primary px-4 py-2.5 rounded-2xl rounded-tr-xs text-[15px] font-medium leading-[1.6] max-w-[85%] shadow-sm border border-white/[0.04] select-text">
-                    {msg.parts[0].text}
+            chatHistory.map((msg, idx) => {
+              const isLatestAssistantMessage = msg.role === 'model' && idx === chatHistory.length - 1 && !isChatLoading;
+
+              return (
+                <div
+                  key={idx}
+                  className={`flex flex-col gap-1.5 ${
+                    msg.role === 'user' ? 'items-end' : 'items-start'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 px-1">
+                    <span className="text-[10px] uppercase font-bold tracking-wider text-text-tertiary select-none">
+                      {msg.role === 'user' ? 'You' : 'TerraFathom AI'}
+                    </span>
                   </div>
-                ) : (
-                  <AssistantMessage
-                    text={msg.parts[0].text}
-                    onSelectCommand={(cmd) => handleSendQuery(cmd)}
-                  />
-                )}
-              </div>
-            ))
+
+                  {msg.role === 'user' ? (
+                    <div className="bg-[#2A2A2A] text-text-primary px-4 py-2.5 rounded-2xl rounded-tr-xs text-[15px] font-medium leading-[1.6] max-w-[85%] shadow-sm border border-white/[0.04] select-text">
+                      {msg.parts[0].text}
+                    </div>
+                  ) : (
+                    <AssistantMessage
+                      text={msg.parts[0].text}
+                      onSelectCommand={(cmd) => handleSendQuery(cmd)}
+                      animate={isLatestAssistantMessage}
+                    />
+                  )}
+                </div>
+              );
+            })
           )}
 
           {isChatLoading && (
@@ -790,9 +1030,8 @@ ${topListStr || 'Top segments highlighted on map.'}
       </div>
 
       {/* Area Selection Toolbar Bar */}
-      <div className="pt-2 pb-1 px-3 bg-bg-secondary border-t border-white/[0.04]">
-        <div className="max-w-[720px] mx-auto w-full flex items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-1.5">
+      <div className="pt-1.5 pb-1 px-3 bg-bg-secondary border-t border-white/[0.04]">
+        <div className="max-w-[720px] mx-auto w-full flex items-center gap-1.5 text-[10px]">
             <button
               type="button"
               onClick={() => {
@@ -803,14 +1042,14 @@ ${topListStr || 'Top segments highlighted on map.'}
                 }
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md border flex items-center gap-1.5 font-medium transition-colors cursor-pointer text-[11px]",
+                "h-6 px-2 rounded-[5px] border flex items-center gap-1 font-medium transition-colors cursor-pointer text-[10px] leading-none whitespace-nowrap",
                 selectionMode === 'rectangle'
                   ? "bg-[#C8A46A] text-black border-[#C8A46A] font-bold"
                   : "bg-[#242424] text-text-secondary hover:text-text-primary border-white/[0.08]"
               )}
             >
-              <Square size={12} />
-              <span>{selectionMode === 'rectangle' ? 'Drawing Rectangle...' : 'Select Area (Rectangle)'}</span>
+              <Square size={10} />
+              <span>{selectionMode === 'rectangle' ? 'Drawing' : 'Select Area'}</span>
             </button>
 
             <button
@@ -823,34 +1062,15 @@ ${topListStr || 'Top segments highlighted on map.'}
                 }
               }}
               className={cn(
-                "px-2.5 py-1 rounded-md border flex items-center gap-1.5 font-medium transition-colors cursor-pointer text-[11px]",
+                "h-6 px-2 rounded-[5px] border flex items-center gap-1 font-medium transition-colors cursor-pointer text-[10px] leading-none whitespace-nowrap",
                 selectionMode === 'point'
                   ? "bg-[#C8A46A] text-black border-[#C8A46A] font-bold"
                   : "bg-[#242424] text-text-secondary hover:text-text-primary border-white/[0.08]"
               )}
             >
-              <MousePointerClick size={12} />
-              <span>{selectionMode === 'point' ? 'Selecting Point...' : 'Select Point'}</span>
+              <MousePointerClick size={10} />
+              <span>{selectionMode === 'point' ? 'Selecting' : 'Point'}</span>
             </button>
-          </div>
-
-          {selectedBbox && (
-            <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#C8A46A]/15 border border-[#C8A46A]/30 text-[11px] font-semibold text-[#C8A46A]">
-              <span>Area Active: {selectedBbox[0].toFixed(3)}, {selectedBbox[1].toFixed(3)} → {selectedBbox[2].toFixed(3)}, {selectedBbox[3].toFixed(3)}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  useUIStore.getState().setSelectionCoordinates([]);
-                  setSelectionMode('none');
-                  toast.success('Area selection cleared');
-                }}
-                className="hover:text-white p-0.5 cursor-pointer"
-                title="Clear Area Selection"
-              >
-                <X size={12} />
-              </button>
-            </div>
-          )}
         </div>
       </div>
 

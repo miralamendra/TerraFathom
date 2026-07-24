@@ -17,19 +17,52 @@ logger = logging.getLogger("urban_engine.segment_query")
 # Whitelist allowed metrics to prevent SQL injection
 METRIC_MAPPING: Dict[str, str] = {
     "integration": "integration",
+    "integration_500m": "integration",
+    "integration500": "integration",
+    "integration500m": "integration",
+    "integration_10k": "integration",
+    "integration10k": "integration",
+    "integration10000": "integration",
+    "integration10000m": "integration",
     "choice": "choice",
+    "choice_500m": "choice",
+    "choice500": "choice",
+    "choice500m": "choice",
+    "choice_10k": "choice",
+    "choice10k": "choice",
+    "choice10000": "choice",
+    "choice10000m": "choice",
     "bta500": "BtA500",
+    "bt_a500": "BtA500",
+    "bta_500": "BtA500",
+    "bta500m": "BtA500",
     "bta10000": "BtA10000",
+    "bt_a10000": "BtA10000",
+    "bta_10000": "BtA10000",
     "bta10k": "BtA10000",
+    "btachoice": "BtA10000",
     "nqpda500": "NQPDA500",
+    "nqpda_500": "NQPDA500",
+    "nqpda500m": "NQPDA500",
     "nqpda10000": "NQPDA10000",
+    "nqpda_10000": "NQPDA10000",
+    "nqpda10k": "NQPDA10000",
     "mad500": "MAD500",
+    "mad_500": "MAD500",
     "mad10000": "MAD10000",
+    "mad_10000": "MAD10000",
+    "mad10k": "MAD10000",
 }
 
 ALLOWED_LAYERS: Dict[str, str] = {
     "500m": "segments_500m",
+    "500": "segments_500m",
+    "local": "segments_500m",
     "10km": "segments_10km",
+    "10k": "segments_10km",
+    "10000": "segments_10km",
+    "10000m": "segments_10km",
+    "regional": "segments_10km",
 }
 
 
@@ -82,14 +115,14 @@ class SegmentQueryService:
     ) -> List[Dict[str, Any]]:
         self._ensure_initialized()
 
-        metric_lower = metric.lower()
+        metric_lower = metric.lower().replace(" ", "").replace("-", "_")
         if metric_lower not in METRIC_MAPPING:
             # Fallback to column name if direct match exists
             column_name = metric
         else:
             column_name = METRIC_MAPPING[metric_lower]
 
-        layer_key = layer.lower()
+        layer_key = layer.lower().replace(" ", "")
         if layer_key not in ALLOWED_LAYERS:
             raise ValueError(f"Invalid layer '{layer}'. Must be one of {list(ALLOWED_LAYERS.keys())}")
 
@@ -106,7 +139,11 @@ class SegmentQueryService:
         cols = [c[0] for c in self.con.execute(f"DESCRIBE {table_name}").fetchall()]
         if column_name not in cols:
             # Search case-insensitive
-            col_match = next((c for c in cols if c.lower() == metric_lower), None)
+            normalized_metric = metric_lower.replace("_", "")
+            col_match = next(
+                (c for c in cols if c.lower().replace("_", "") == normalized_metric),
+                None,
+            )
             if col_match:
                 column_name = col_match
             else:
@@ -115,7 +152,7 @@ class SegmentQueryService:
         query = f"""
             SELECT segment_id, {column_name} AS metric_value, ST_AsGeoJSON(geom) AS geometry
             FROM {table_name}
-            WHERE {column_name} IS NOT NOT NULL
+            WHERE {column_name} IS NOT NULL
             ORDER BY {column_name} {order_sql}
             LIMIT {limit_n}
         """
@@ -127,6 +164,7 @@ class SegmentQueryService:
             query = f"""
                 SELECT segment_id, {column_name} AS metric_value
                 FROM {table_name}
+                WHERE {column_name} IS NOT NULL
                 ORDER BY {column_name} {order_sql}
                 LIMIT {limit_n}
             """

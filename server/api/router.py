@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from sse_starlette.sse import EventSourceResponse
@@ -45,6 +46,8 @@ from .schemas import (
     EarthEngineResponse,
     EarthEngineMapRequest,
     EarthEngineMapResponse,
+    OSMBuildingsRequest,
+    OSMBuildingsResponse,
     SegmentQueryRequest,
     SegmentQueryResponse,
     SegmentQueryResultItem,
@@ -499,6 +502,116 @@ async def get_ee_map_id(body: EarthEngineMapRequest) -> EarthEngineMapResponse:
         raise HTTPException(500, detail=f"Satellite map-id acquisition failed: {str(e)}")
 
 
+def _bbox_area_deg2(west: float, south: float, east: float, north: float) -> float:
+    return abs(east - west) * abs(north - south)
+
+
+def _parse_osm_building_features(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    features: list[dict[str, Any]] = []
+    for way in elements:
+        if way.get("type") != "way":
+            continue
+
+        geometry = way.get("geometry") or []
+        if len(geometry) < 3:
+            continue
+
+        coords = [
+            [float(point["lon"]), float(point["lat"])]
+            for point in geometry
+            if "lon" in point and "lat" in point
+        ]
+        if len(coords) < 3:
+            continue
+        if coords[0] != coords[-1]:
+            coords.append(coords[0])
+
+        tags = way.get("tags") or {}
+        height = 15.0
+        raw_height = tags.get("height")
+        raw_levels = tags.get("building:levels")
+        if raw_height:
+            match = re.search(r"\d+(?:\.\d+)?", str(raw_height))
+            if match:
+                height = float(match.group(0))
+        elif raw_levels:
+            try:
+                height = float(raw_levels) * 3.0
+            except ValueError:
+                height = 15.0
+
+        features.append({
+            "type": "Feature",
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [coords],
+            },
+            "properties": {
+                "__id": len(features),
+                "osm_id": way.get("id"),
+                "name": tags.get("name") or f"OSM Building {way.get('id')}",
+                "height": height,
+                "type": tags.get("building") or "yes",
+                "levels": raw_levels,
+            },
+        })
+
+    return features
+
+
+@router.post("/osm/buildings", response_model=OSMBuildingsResponse)
+async def get_osm_buildings(body: OSMBuildingsRequest) -> OSMBuildingsResponse:
+    bbox = body.bbox
+    west, south, east, north = bbox.west, bbox.south, bbox.east, bbox.north
+    if east <= west or north <= south:
+        raise HTTPException(400, detail="Invalid bounds. Expected west < east and south < north.")
+    if _bbox_area_deg2(west, south, east, north) > 0.04:
+        raise HTTPException(400, detail="Selected area is too large. Draw a smaller rectangle before loading buildings.")
+
+    query = f"""
+    [out:json][timeout:25];
+    way["building"]({south},{west},{north},{east});
+    out geom;
+    """
+    mirrors = [
+        settings.overpass_url,
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.osm.ch/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ]
+    last_error = "Unknown Overpass failure"
+
+    for endpoint in mirrors:
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(
+                    endpoint,
+                    data={"data": query},
+                    headers={"User-Agent": settings.nominatim_user_agent},
+                )
+            if response.status_code in {429, 502, 503, 504}:
+                last_error = f"{endpoint} returned {response.status_code}"
+                continue
+            response.raise_for_status()
+            elements = response.json().get("elements", [])
+            features = _parse_osm_building_features(elements)
+            if not features:
+                raise HTTPException(404, detail="No OSM building footprints found inside the selected area.")
+
+            return OSMBuildingsResponse(
+                success=True,
+                geojson={"type": "FeatureCollection", "features": features},
+                count=len(features),
+                source=endpoint,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            last_error = str(exc)
+
+    raise HTTPException(502, detail=f"All Overpass mirrors failed. Last error: {last_error}")
+
+
 # ── Network Lab Analytics ───────────────────────────────────────────────────
 
 import functools
@@ -614,6 +727,4 @@ async def query_segments(body: SegmentQueryRequest) -> SegmentQueryResponse:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Segment query failed: {str(e)}")
-
-
 

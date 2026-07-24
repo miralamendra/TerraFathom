@@ -3,7 +3,7 @@ import { type LayerInstance, type LayerType, type LayerConfig } from '@/core/lay
 import { getLayerDefinition } from '@/core/layers/layer-registry';
 import { useUIStore } from './ui-store';
 import { getMapInstance } from '@/core/map/map-instance';
-import { updateSpaceSyntaxStyleFromLayerConfig } from '@/services/space-syntax-pmtiles';
+import { updateSpaceSyntaxStyleFromLayerConfig, type SpaceSyntaxScale } from '@/services/space-syntax-pmtiles';
 
 interface LayerState {
   layers: LayerInstance[];
@@ -18,6 +18,9 @@ interface LayerState {
   moveLayer: (index: number, direction: 'up' | 'down') => void;
   removeLayersForDataset: (datasetId: string) => void;
 }
+
+const getSpaceSyntaxScale = (datasetId: string): SpaceSyntaxScale =>
+  datasetId.includes('10km') ? '10km' : '500m';
 
 export const useLayerStore = create<LayerState>((set, get) => ({
   layers: [],
@@ -66,7 +69,7 @@ export const useLayerStore = create<LayerState>((set, get) => ({
     if (layer) {
       const nextVisible = !layer.config.visible;
       if (map && layer.datasetId.includes('space-syntax')) {
-        updateSpaceSyntaxStyleFromLayerConfig(map, { visible: nextVisible });
+        updateSpaceSyntaxStyleFromLayerConfig(map, { visible: nextVisible }, getSpaceSyntaxScale(layer.datasetId));
       }
     }
 
@@ -82,7 +85,7 @@ export const useLayerStore = create<LayerState>((set, get) => ({
     const layer = get().layers.find((l) => l.id === id);
     if (map && layer && layer.datasetId.includes('space-syntax')) {
       const nextConfig = { ...layer.config, ...config };
-      updateSpaceSyntaxStyleFromLayerConfig(map, nextConfig);
+      updateSpaceSyntaxStyleFromLayerConfig(map, nextConfig, getSpaceSyntaxScale(layer.datasetId));
     }
 
     set((state) => ({

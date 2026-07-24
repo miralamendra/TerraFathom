@@ -66,12 +66,9 @@ const setStorageValue = <T>(key: string, value: T): void => {
 
 const getInitialApiKey = (): string => {
   const storedKey = getStorageValue<string>('geminiApiKey', '');
-  if (!storedKey || storedKey === 'Cvl015afU0purMg6UPY9P7KKrHCppJnA') {
-    setStorageValue('geminiApiKey', 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw');
-    return 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
-  }
+  if (storedKey) return storedKey;
   const envApiKey = import.meta.env.VITE_GEMINI_API_KEY ?? '';
-  return storedKey || envApiKey || 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
+  return envApiKey || 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
 };
 
 const getWindowWidth35Percent = (): number => {
@@ -80,7 +77,10 @@ const getWindowWidth35Percent = (): number => {
 };
 
 const initialTab = getStorageValue<'ai' | 'workspace'>('leftPanelActiveTab', 'ai');
-const initialLeftWidth = initialTab === 'ai' ? getWindowWidth35Percent() : 340;
+const storedLeftWidth = getStorageValue<number | null>('leftPanelWidth', null);
+const initialLeftWidth = storedLeftWidth && storedLeftWidth > 340
+  ? storedLeftWidth
+  : getWindowWidth35Percent();
 
 export const useUIStore = create<UIState>((set) => ({
   leftPanelOpen: true,
@@ -189,17 +189,12 @@ export const useUIStore = create<UIState>((set) => ({
   setChatLoading: (loading) => set(() => ({ isChatLoading: loading })),
   toggleChat: () => set((state) => ({ isChatOpen: !state.isChatOpen })),
   
-  // Dynamic Tab Width Switcher: 35% window width for AI Chat tab, default 340px for Workspace tab
+  // Tab switching should preserve the current panel size.
   setLeftPanelActiveTab: (tab) => {
     setStorageValue('leftPanelActiveTab', tab);
-    set(() => {
-      const targetWidth = tab === 'ai' ? getWindowWidth35Percent() : 340;
-      setStorageValue('leftPanelWidth', targetWidth);
-      return {
-        leftPanelActiveTab: tab,
-        leftPanelOpen: true,
-        leftPanelWidth: targetWidth,
-      };
-    });
+    set(() => ({
+      leftPanelActiveTab: tab,
+      leftPanelOpen: true,
+    }));
   },
 }));
