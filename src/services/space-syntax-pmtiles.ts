@@ -170,8 +170,8 @@ export function loadSpaceSyntaxPMTilesLayer(
         type: 'line',
         source: source10kmId,
         'source-layer': 'segments',
-        minzoom: 4,
-        maxzoom: 12,
+        minzoom: 0,
+        maxzoom: 13,
         layout: {
           'line-cap': 'butt',
           'line-join': 'miter',
@@ -195,7 +195,7 @@ export function loadSpaceSyntaxPMTilesLayer(
       });
     }
 
-    // 2. Add 500m local layer (visible minzoom: 12)
+    // 2. Add 500m local layer (visible minzoom: 10)
     if (!map.getSource(source500mId)) {
       map.addSource(source500mId, {
         type: 'vector',
@@ -210,8 +210,8 @@ export function loadSpaceSyntaxPMTilesLayer(
         type: 'line',
         source: source500mId,
         'source-layer': 'segments',
-        minzoom: 12,
-        maxzoom: 18,
+        minzoom: 10,
+        maxzoom: 24,
         layout: {
           'line-cap': 'butt',
           'line-join': 'miter',

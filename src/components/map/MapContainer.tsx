@@ -10,7 +10,7 @@ import { useMapTooltip } from '@/hooks/use-map-tooltip';
 import { toast } from 'sonner';
 
 import { setMapInstance } from '@/core/map/map-instance';
-import { registerPMTilesProtocol, prefetchSpaceSyntaxDatasets } from '@/services/space-syntax-pmtiles';
+import { registerPMTilesProtocol, prefetchSpaceSyntaxDatasets, loadSpaceSyntaxPMTilesLayer } from '@/services/space-syntax-pmtiles';
 
 // Register PMTiles protocol once using documented API and start background dataset prefetch
 registerPMTilesProtocol();
@@ -165,10 +165,18 @@ export function MapContainer() {
       });
     };
 
-    if (map.isStyleLoaded()) {
+    const onMapReady = () => {
       attachListeners();
+      loadSpaceSyntaxPMTilesLayer(map);
+    };
+
+    if (map.isStyleLoaded()) {
+      onMapReady();
+    } else {
+      map.once('load', onMapReady);
+      map.once('style.load', onMapReady);
     }
-    map.on('styledata', attachListeners);
+    map.on('styledata', onMapReady);
     map.on('idle', attachListeners);
 
     return () => {
