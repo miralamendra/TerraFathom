@@ -131,6 +131,39 @@ function buildSpaceSyntaxFields(is500: boolean, rowCount: number): FieldStats[] 
   ];
 }
 
+function normalizeSpaceSyntaxValue(value: unknown, min: number, max: number): number | null {
+  const numberValue = Number(value);
+  if (!Number.isFinite(numberValue) || max <= min) return null;
+  return Math.max(0, Math.min(1, (numberValue - min) / (max - min)));
+}
+
+function normalizeSpaceSyntaxRecord(record: Record<string, any>, is500: boolean): Record<string, any> {
+  const next = { ...record };
+  const rawStats = is500 ? SPACE_SYNTAX_STATS_500M : SPACE_SYNTAX_STATS_10KM;
+  const choiceField = is500 ? 'BtA500' : 'BtA10000';
+  const integrationField = is500 ? 'NQPDA500' : 'NQPDA10000';
+  const choiceAlias = is500 ? 'choice_500m' : 'choice_10k';
+  const integrationAlias = is500 ? 'integration_500m' : 'integration_10k';
+
+  for (const [name, min, max] of rawStats) {
+    if (next[name] !== undefined && next[name] !== null) {
+      next[`${name}_norm`] = normalizeSpaceSyntaxValue(next[name], min, max);
+    }
+  }
+
+  next.choice = next.choice ?? next[choiceField];
+  next.choice_norm = next.choice_norm ?? next[`${choiceField}_norm`];
+  next[choiceAlias] = next[choiceAlias] ?? next[choiceField];
+  next[`${choiceAlias}_norm`] = next[`${choiceAlias}_norm`] ?? next[`${choiceField}_norm`];
+
+  next.integration = next.integration ?? next[integrationField];
+  next.integration_norm = next.integration_norm ?? next[`${integrationField}_norm`];
+  next[integrationAlias] = next[integrationAlias] ?? next[integrationField];
+  next[`${integrationAlias}_norm`] = next[`${integrationAlias}_norm`] ?? next[`${integrationField}_norm`];
+
+  return next;
+}
+
 export async function loadSampleDataset(sampleId: string): Promise<void> {
   const sample = SAMPLE_DATASETS.find((s) => s.id === sampleId);
   if (!sample) {
@@ -143,7 +176,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
     // High-performance vector path for bundled Space Syntax networks.
     if (sampleId.includes('space-syntax')) {
       const is500 = sampleId.includes('500m');
-      const metric = is500 ? 'BtA500' : 'BtA10000';
+      const metric = is500 ? 'BtA500_norm' : 'BtA10000_norm';
       
       const tryLoadLayer = (attempts = 0) => {
         const map = getMapInstance();
@@ -168,6 +201,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
         const resp = await fetch(sampleUrl);
         if (resp.ok) {
           sampleRecords = await resp.json();
+          sampleRecords = sampleRecords.map((record) => normalizeSpaceSyntaxRecord(record, is500));
         }
       } catch {
         // Fallback to empty array if offline

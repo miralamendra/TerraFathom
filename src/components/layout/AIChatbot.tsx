@@ -16,6 +16,8 @@ import {
   clearAIHighlightResults,
   updateSpaceSyntaxStyleFromLayerConfig
 } from '@/services/space-syntax-pmtiles';
+import type { LayerConfig, LayerInstance } from '@/core/layers/base-layer';
+import type { FieldStats, ProcessedDataset } from '@/types/dataset';
 
 interface AIChatbotProps {
   fullPanelMode?: boolean;
@@ -108,8 +110,8 @@ const MISTRAL_TOOLS = [
         type: 'object',
         properties: {
           colorField: { type: 'string' },
-          colorPalette: { type: 'string', enum: ['space-syntax', 'turbo', 'viridis', 'magma', 'plasma', 'warmth', 'cool', 'redBlue'] },
-          colorScale: { type: 'string', enum: ['quantile', 'quantize', 'linear'] }
+          colorPalette: { type: 'string', enum: ['space-syntax', 'turbo', 'viridis', 'magma', 'plasma', 'warmth', 'cool', 'redBlue', 'bold', 'muted', 'curated'] },
+          colorScale: { type: 'string', enum: ['quantile', 'quantize', 'linear', 'ordinal'] }
         }
       }
     }
@@ -166,6 +168,14 @@ const normalizePaletteId = (paletteId?: string): string | undefined => {
 };
 
 const normalizeMetricFieldId = (fieldId?: string): string | undefined => {
+  if (!fieldId) return undefined;
+  const lower = fieldId.toLowerCase();
+  if (lower === 'bta500' || lower === 'choice_500m') return 'BtA500_norm';
+  if (lower === 'bta10000' || lower === 'choice_10k') return 'BtA10000_norm';
+  if (lower === 'choice') return 'choice_norm';
+  if (lower === 'nqpda500' || lower === 'integration_500m') return 'NQPDA500_norm';
+  if (lower === 'nqpda10000' || lower === 'integration_10k') return 'NQPDA10000_norm';
+  if (lower === 'integration') return 'integration_norm';
   return fieldId;
 };
 
@@ -390,10 +400,139 @@ const inferPaletteConfig = (query: string): Record<string, string> => {
   if (/\b(linear)\b/i.test(query)) config.colorScale = 'linear';
   if (/\b(quantize|stepped|bins?)\b/i.test(query)) config.colorScale = 'quantize';
   if (/\b(quantile)\b/i.test(query)) config.colorScale = 'quantile';
-  if (/\b(choice|betweenness|bta)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000' : 'BtA500';
-  if (/\b(integration|accessibility|walkability)\b/i.test(query)) config.colorField = 'integration';
-  if (/\b(nqpda)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'NQPDA10000' : 'NQPDA500';
+  if (/\b(choice|betweenness|bta)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000_norm' : 'BtA500_norm';
+  if (/\b(integration|accessibility|walkability)\b/i.test(query)) config.colorField = 'integration_norm';
+  if (/\b(nqpda)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'NQPDA10000_norm' : 'NQPDA500_norm';
   return config;
+};
+
+const STYLE_FIELD_ALIASES: Record<string, string[]> = {
+  type: ['type', 'building', 'building_type', 'building:use', 'category', 'class'],
+  category: ['type', 'category', 'class', 'building'],
+  kind: ['type', 'kind', 'category', 'class'],
+  height: ['height', 'building:height', 'levels'],
+  level: ['levels', 'building:levels', 'height'],
+  levels: ['levels', 'building:levels', 'height'],
+  choice: ['choice_norm', 'BtA500_norm', 'BtA10000_norm', 'choice', 'BtA500', 'BtA10000'],
+  bta: ['BtA500_norm', 'BtA10000_norm', 'choice_norm', 'BtA500', 'BtA10000'],
+  integration: ['integration_norm', 'NQPDA500_norm', 'NQPDA10000_norm', 'integration', 'NQPDA500', 'NQPDA10000'],
+  accessibility: ['integration_norm', 'NQPDA500_norm', 'NQPDA10000_norm', 'integration', 'NQPDA500', 'NQPDA10000'],
+  nqpda: ['NQPDA500_norm', 'NQPDA10000_norm', 'integration_norm', 'NQPDA500', 'NQPDA10000'],
+  normalized: ['choice_norm', 'integration_norm', 'BtA500_norm', 'BtA10000_norm', 'NQPDA500_norm', 'NQPDA10000_norm'],
+};
+
+const normalizeFieldLookupKey = (value: string): string =>
+  value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+const getRequestedFieldPhrases = (query: string): string[] => {
+  const lower = query.toLowerCase();
+  const phrases: string[] = [];
+  const byMatch = lower.match(/\b(?:by|based on|according to|using|with)\s+(?:their\s+|the\s+|its\s+)?([a-z0-9_:\-\s]{2,48})/i);
+  if (byMatch?.[1]) {
+    phrases.push(
+      byMatch[1]
+        .replace(/\b(layer|color|colour|palette|scale|style|buildings?|roads?|segments?)\b/g, '')
+        .trim()
+    );
+  }
+
+  Object.keys(STYLE_FIELD_ALIASES).forEach((alias) => {
+    if (new RegExp(`\\b${alias}\\b`, 'i').test(query)) phrases.push(alias);
+  });
+
+  return Array.from(new Set(phrases.filter(Boolean)));
+};
+
+const resolveFieldFromDataset = (
+  query: string,
+  dataset: ProcessedDataset
+): FieldStats | null => {
+  const fields = dataset.fields;
+  const lookup = new Map(fields.map((field) => [normalizeFieldLookupKey(field.name), field]));
+  const requestedPhrases = getRequestedFieldPhrases(query);
+
+  for (const phrase of requestedPhrases) {
+    const direct = lookup.get(normalizeFieldLookupKey(phrase));
+    if (direct) return direct;
+
+    const aliasFields = STYLE_FIELD_ALIASES[normalizeFieldLookupKey(phrase)] || [];
+    for (const alias of aliasFields) {
+      const field = lookup.get(normalizeFieldLookupKey(alias));
+      if (field) return field;
+    }
+  }
+
+  if (/\b(min[-\s]?max|normalized|normalised|0\s*-\s*1|zero\s*to\s*one)\b/i.test(query)) {
+    return fields.find((field) => field.name.endsWith('_norm')) ?? null;
+  }
+
+  return null;
+};
+
+const layerMatchesRequest = (
+  layer: LayerInstance,
+  dataset: ProcessedDataset,
+  query: string
+): boolean => {
+  const lower = query.toLowerCase();
+  const haystack = `${layer.name} ${dataset.name} ${dataset.fields.map((field) => field.name).join(' ')}`.toLowerCase();
+
+  if (/\b(osm|building|buildings|3d\s*buildings?)\b/.test(lower)) {
+    return /\b(osm|building|buildings)\b/.test(haystack);
+  }
+  if (/\b(space syntax|syntax|segment|street|road|500m|10km|bta|choice|integration|nqpda)\b/.test(lower)) {
+    return /\b(space syntax|syntax|500m|10km)\b/.test(haystack) || layer.datasetId.includes('space-syntax');
+  }
+
+  return Boolean(layer.config.visible);
+};
+
+const resolveDatasetAwareStyle = (query: string): {
+  layerIds: string[];
+  config: Partial<LayerConfig>;
+  field: FieldStats;
+  layerNames: string[];
+} | null => {
+  if (!/\b(style|color|colour|palette|symboli[sz]e|visuali[sz]e|paint|shade)\b/i.test(query)) {
+    return null;
+  }
+
+  const { layers, selectedLayerId } = useLayerStore.getState();
+  const datasets = useDataStore.getState().datasets;
+  const candidateLayers = layers
+    .map((layer) => ({ layer, dataset: datasets[layer.datasetId] }))
+    .filter((item): item is { layer: LayerInstance; dataset: ProcessedDataset } => Boolean(item.dataset));
+
+  const requestedLayers = candidateLayers.filter(({ layer, dataset }) => layerMatchesRequest(layer, dataset, query));
+  const selectedLayer = candidateLayers.find(({ layer }) => layer.id === selectedLayerId);
+  const targets = requestedLayers.length > 0
+    ? requestedLayers
+    : selectedLayer
+      ? [selectedLayer]
+      : candidateLayers.filter(({ layer }) => layer.config.visible);
+
+  for (const { layer, dataset } of targets) {
+    const field = resolveFieldFromDataset(query, dataset);
+    if (!field || field.name === 'geometry') continue;
+
+    const isCategorical = field.type === 'string' || field.type === 'boolean';
+    const paletteConfig = inferPaletteConfig(query);
+    const config: Partial<LayerConfig> = {
+      colorMode: 'mapped',
+      colorField: field.name,
+      colorScale: isCategorical ? 'ordinal' : (field.name.endsWith('_norm') ? 'linear' : (paletteConfig.colorScale as LayerConfig['colorScale']) || 'quantile'),
+      colorPalette: paletteConfig.colorPalette || (isCategorical ? 'bold' : field.name.endsWith('_norm') ? 'space-syntax' : 'turbo'),
+    };
+
+    return {
+      layerIds: [layer.id],
+      config,
+      field,
+      layerNames: [layer.name],
+    };
+  }
+
+  return null;
 };
 
 const runLocalSpatialCommand = async (
@@ -440,7 +579,16 @@ const runLocalSpatialCommand = async (
     return `Loaded the Space Syntax ${layer === '10km' ? '10km regional' : '500m local'} layer and connected it to the layer controls.`;
   }
 
-  if (/\b(style|color|palette|scale|symbolize|visuali[sz]e)\b/.test(lowerQ)) {
+  if (/\b(style|color|colour|palette|scale|symbolize|symbolise|visuali[sz]e|paint|shade)\b/.test(lowerQ)) {
+    const datasetAwareStyle = resolveDatasetAwareStyle(query);
+    if (datasetAwareStyle) {
+      datasetAwareStyle.layerIds.forEach((layerId) => {
+        useLayerStore.getState().updateLayerConfig(layerId, datasetAwareStyle.config);
+      });
+
+      return `Updated **${datasetAwareStyle.layerNames.join(', ')}** to color by **${datasetAwareStyle.field.name}** using ${datasetAwareStyle.config.colorScale === 'ordinal' ? 'categorical' : datasetAwareStyle.config.colorScale} styling.`;
+    }
+
     const config = inferPaletteConfig(query);
     if (Object.keys(config).length > 0) {
       await executeToolCall('styleByMetric', config, activeBounds);

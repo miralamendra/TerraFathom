@@ -32,22 +32,52 @@ const SPACE_SYNTAX_PERCENTILE_STOPS: Record<SpaceSyntaxScale, Record<string, num
 
 const SPACE_SYNTAX_VALUE_RANGES: Record<SpaceSyntaxScale, Record<string, [number, number]>> = {
   '500m': {
-    BtA500: [0, 92478.49],
-    choice: [0, 92478.49],
-    choice_500m: [0, 92478.49],
-    NQPDA500: [0, 2.3631],
-    integration: [0, 2.3631],
-    integration_500m: [0, 2.3631],
-    MAD500: [0, 1260.67],
+    LConn: [0, 18],
+    LLen: [1e-11, 8287.0244140625],
+    LFrac: [0, 1.00000035763],
+    LAC: [0, 3782.01318359375],
+    LSin: [0.99999988079, 50.63486862183],
+    LBear: [0, 359.99798583984],
+    MAD500: [0, 1260.67126464844],
+    NQPDA500: [0.00003566089, 2.36314034462],
+    BtA500: [0.00001373435, 92478.4921875],
+    TPBtA500: [0.00001943488, 149.63203430176],
+    TPD500: [0, 2.37501168251],
+    Lnk500: [0.99999964237, 896],
+    Len500: [2.01153516769, 18594.708984375],
+    AngD500: [0, 8092.87548828125],
+    Wt500: [0.00641896063, 872],
+    MGLA500: [0.67051172256, 2762.341796875],
+    MCF500: [0.67051172256, 2461.27416992188],
+    DivA500: [1, 4549243830272],
+    choice: [0.00001373435, 92478.4921875],
+    choice_500m: [0.00001373435, 92478.4921875],
+    integration: [0.00003566089, 2.36314034462],
+    integration_500m: [0.00003566089, 2.36314034462],
   },
   '10km': {
-    BtA10000: [0.0155, 327860768],
-    choice: [0.0155, 327860768],
-    choice_10k: [0.0155, 327860768],
-    NQPDA10000: [0.0008, 62.9789],
-    integration: [0.0008, 62.9789],
-    integration_10k: [0.0008, 62.9789],
-    MAD10000: [0, 6422.9419],
+    LConn: [0, 18],
+    LLen: [1e-11, 8287.0244140625],
+    LFrac: [0, 1.00000035763],
+    LAC: [0, 3782.01318359375],
+    LSin: [0.99999988079, 50.63486862183],
+    LBear: [0, 359.99798583984],
+    MAD10000: [0, 6422.94189453125],
+    NQPDA10000: [0.00081231631, 62.9789352417],
+    BtA10000: [0.01553821284, 327860768],
+    TPBtA10000: [0.00576259382, 6963.97900390625],
+    TPD10000: [0, 1.64086937904],
+    Lnk10000: [0.99999976158, 58229],
+    Len10000: [2.01153516769, 3120993.5],
+    AngD10000: [0, 968989.125],
+    Wt10000: [0.35930910707, 55475.51953125],
+    MGLA10000: [0.67051172256, 15106.0888671875],
+    MCF10000: [0.67051172256, 6670.255859375],
+    DivA10000: [1, 282553712640],
+    choice: [0.01553821284, 327860768],
+    choice_10k: [0.01553821284, 327860768],
+    integration: [0.00081231631, 62.9789352417],
+    integration_10k: [0.00081231631, 62.9789352417],
   },
 };
 
@@ -330,26 +360,54 @@ export function buildColorRampExpression(
 ) {
   const fieldKey = colorField || 'choice';
   const normalizedKey = normalizeMetricKey(fieldKey, scale);
+  const isNormalizedField = fieldKey.endsWith('_norm');
 
   const colors = getPalette(palette).colors.map(toHexColor);
   const stops = colorScale === 'linear'
     ? getLinearStops(fieldKey, scale, colors.length)
     : getMetricStops(fieldKey, scale, colors.length);
 
-  const getFieldExpr = [
+  const rawMetricExpr = [
     'coalesce',
-    ['get', fieldKey],
-    ['get', normalizedFieldName(fieldKey)],
     ['get', normalizedKey],
-    ['get', normalizedFieldName(normalizedKey)],
-    ['get', fieldKey.toLowerCase()],
-    ['get', fieldKey.toUpperCase()],
+    ['get', fieldKey.replace(/_norm$/i, '')],
+    ['get', fieldKey.toLowerCase().replace(/_norm$/i, '')],
+    ['get', fieldKey.toUpperCase().replace(/_NORM$/i, '')],
     ['get', 'integration'],
     ['get', 'choice'],
     ['get', 'BtA500'],
     ['get', 'BtA10000'],
     0
   ];
+
+  const range = SPACE_SYNTAX_VALUE_RANGES[scale][normalizedKey]
+    ?? SPACE_SYNTAX_VALUE_RANGES[scale][fieldKey.replace(/_norm$/i, '')];
+  const normalizedFallbackExpr = isNormalizedField && range
+    ? ['interpolate', ['linear'], rawMetricExpr, range[0], 0, range[1], 1]
+    : rawMetricExpr;
+
+  const getFieldExpr = isNormalizedField
+    ? [
+      'coalesce',
+      ['get', fieldKey],
+      ['get', normalizedFieldName(normalizedKey)],
+      normalizedFallbackExpr,
+      0
+    ]
+    : [
+      'coalesce',
+      ['get', fieldKey],
+      ['get', normalizedFieldName(fieldKey)],
+      ['get', normalizedKey],
+      ['get', normalizedFieldName(normalizedKey)],
+      ['get', fieldKey.toLowerCase()],
+      ['get', fieldKey.toUpperCase()],
+      ['get', 'integration'],
+      ['get', 'choice'],
+      ['get', 'BtA500'],
+      ['get', 'BtA10000'],
+      0
+    ];
 
   if (colorScale === 'quantize') {
     return [
@@ -370,7 +428,7 @@ export function buildColorRampExpression(
 
 export function loadSpaceSyntaxPMTilesLayer(
   map: maplibregl.Map,
-  metric: SpaceSyntaxMetric = 'BtA500',
+  metric: SpaceSyntaxMetric = 'BtA500_norm',
   configOverrides?: Partial<LayerConfig>,
   scale: SpaceSyntaxScale = '500m'
 ): void {
