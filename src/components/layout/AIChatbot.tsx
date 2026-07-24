@@ -1,20 +1,155 @@
 import { useState, useEffect, useRef } from 'react';
-import { Trash2, ArrowUp, Copy, Square, MousePointerClick, X } from 'lucide-react';
+import { Trash2, ArrowUp, Square, MousePointerClick, X, Info } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useUIStore } from '@/stores/ui-store';
 import { useDataStore } from '@/stores/data-store';
 import { useMapStore } from '@/stores/map-store';
 import { useLayerStore } from '@/stores/layer-store';
-import { fetchAndParseOSMBuildings, fetchAndParseOSMAmenities } from '@/core/data/parsers/osm-parser';
+import { fetchAndParseOSMBuildings } from '@/core/data/parsers/osm-parser';
 import { toast } from 'sonner';
 import { cn } from '@/components/ui/utils';
+import { loadSampleDataset } from '@/core/data/sample-data';
+import { getMapInstance } from '@/core/map/map-instance';
+import {
+  renderAIHighlightResults,
+  clearAIHighlightResults,
+  updateSpaceSyntaxStyleFromLayerConfig
+} from '@/services/space-syntax-pmtiles';
 
 interface AIChatbotProps {
   fullPanelMode?: boolean;
 }
 
 const MISTRAL_API_KEY = 'Cvl015afU0purMg6UPY9P7KKrHCppJnA';
+
+const MISTRAL_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_top_segments',
+      description: 'Query top street segments ranked by a space-syntax metric (integration, choice, etc.)',
+      parameters: {
+        type: 'object',
+        properties: {
+          metric: {
+            type: 'string',
+            enum: ['integration', 'choice', 'bta500', 'bta10000', 'nqpda500', 'nqpda10000']
+          },
+          layer: {
+            type: 'string',
+            enum: ['500m', '10km']
+          },
+          n: { type: 'integer' },
+          order: {
+            type: 'string',
+            enum: ['asc', 'desc']
+          }
+        },
+        required: ['metric']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'flyToLocation',
+      description: 'Animate map camera view to specific latitude, longitude, zoom, and pitch',
+      parameters: {
+        type: 'object',
+        properties: {
+          latitude: { type: 'number' },
+          longitude: { type: 'number' },
+          zoom: { type: 'number' },
+          pitch: { type: 'number' }
+        },
+        required: ['latitude', 'longitude']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'loadSampleDataset',
+      description: 'Load sample space syntax or urban network dataset onto map',
+      parameters: {
+        type: 'object',
+        properties: {
+          sampleId: {
+            type: 'string',
+            enum: ['sample-space-syntax-500m', 'sample-space-syntax-10km', 'sample-earthquakes', 'sample-pittsburgh-movement', 'sample-nyc-taxi']
+          }
+        },
+        required: ['sampleId']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'toggle3D',
+      description: 'Toggle 3D extruded viewport and building perspective tilt',
+      parameters: {
+        type: 'object',
+        properties: {
+          enable: { type: 'boolean' },
+          pitch: { type: 'number' }
+        },
+        required: ['enable']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'styleByMetric',
+      description: 'Update layer color styling, color palette, or scaling method',
+      parameters: {
+        type: 'object',
+        properties: {
+          colorField: { type: 'string' },
+          colorPalette: { type: 'string', enum: ['space-syntax', 'viridis', 'magma', 'plasma', 'warm-brass', 'cool-blue', 'red-blue'] },
+          colorScale: { type: 'string', enum: ['quantile', 'quantize', 'linear'] }
+        }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetchOSMBuildings',
+      description: 'Fetch and render 3D building polygons from OpenStreetMap for current map viewport',
+      parameters: {
+        type: 'object',
+        properties: {}
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'clearSelection',
+      description: 'Clear selected segments, highlighted roads, and spatial bounding boxes',
+      parameters: {
+        type: 'object',
+        properties: {}
+      }
+    }
+  }
+];
+
+// Pending queue for map action execution if early mount occurs before map initialization
+const pendingToolActions: Array<() => void> = [];
+
+const flushPendingToolActions = () => {
+  const map = getMapInstance();
+  if (map && map.isStyleLoaded()) {
+    while (pendingToolActions.length > 0) {
+      const action = pendingToolActions.shift();
+      if (action) action();
+    }
+  }
+};
 
 const cleanMessageText = (text: string) => {
   return text
@@ -25,111 +160,168 @@ const cleanMessageText = (text: string) => {
     .trim();
 };
 
-import { loadSampleDataset } from '@/core/data/sample-data';
+const executeToolCall = async (
+  toolName: string,
+  args: Record<string, any>,
+  activeBounds: [number, number, number, number]
+): Promise<{ success: boolean; data?: any; error?: string }> => {
+  let map = getMapInstance();
 
-interface MapAction {
-  type: 'TOGGLE_3D' | 'SET_LAYER_CONFIG' | 'FLY_TO_VIEWPORT' | 'FETCH_OSM_BUILDINGS' | 'FETCH_OSM_AMENITIES' | 'LOAD_SAMPLE_DATASET';
-  enable?: boolean;
-  pitch?: number;
-  zoom?: number;
-  latitude?: number;
-  longitude?: number;
-  sampleId?: string;
-  config?: Record<string, any>;
-  layerId?: string;
-}
+  switch (toolName) {
+    case 'get_top_segments': {
+      try {
+        const queryRes = await fetch('/api/v1/urban-engine/segments/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            metric: args.metric || 'integration',
+            layer: args.layer || '500m',
+            n: args.n || 5,
+            order: args.order || 'desc'
+          })
+        });
 
-const parseAndExecuteMapActions = (modelResponseText: string, activeBounds: [number, number, number, number]) => {
-  const match = modelResponseText.match(/```action\s*([\s\S]*?)\s*```/i);
-  if (!match) return;
+        if (!queryRes.ok) {
+          const errData = await queryRes.json().catch(() => ({}));
+          const errMsg = errData.detail || `Server error ${queryRes.status}`;
+          toast.error(`Segment Query Failed: ${errMsg}`);
+          return { success: false, error: errMsg };
+        }
 
-  try {
-    const actions: MapAction[] = JSON.parse(match[1]);
-    if (!Array.isArray(actions)) return;
+        const queryData = await queryRes.json();
+        const results = queryData.results || [];
 
-    for (const action of actions) {
-      switch (action.type) {
-        case 'LOAD_SAMPLE_DATASET': {
-          if (action.sampleId) {
-            loadSampleDataset(action.sampleId).catch(() => {});
+        if (results.length === 0) {
+          toast.warning(`No segments matched metric '${args.metric}' in layer '${args.layer || '500m'}'.`);
+          return { success: true, data: { message: 'No matching segments found.', results: [] } };
+        }
+
+        const applyHighlight = () => {
+          const currentMap = getMapInstance();
+          if (currentMap) {
+            renderAIHighlightResults(currentMap, results, args.layer || '500m');
           }
-          break;
+        };
+
+        if (map) {
+          applyHighlight();
+        } else {
+          pendingToolActions.push(applyHighlight);
+          toast.info('Map initializing... queued highlight visualization');
         }
 
-        case 'TOGGLE_3D': {
-          const isEnable = action.enable ?? true;
-          useMapStore.setState({ is3D: isEnable });
-          useMapStore.getState().animateViewport({
-            pitch: isEnable ? (action.pitch || 55) : 0,
-            zoom: Math.max(useMapStore.getState().zoom, 14.5)
-          }, 1200);
-
-          useLayerStore.getState().layers.forEach((l) => {
-            if (l.type === 'geojson') {
-              useLayerStore.getState().updateLayerConfig(l.id, {
-                extruded: isEnable,
-                elevationScale: action.config?.elevationScale || 1.0
-              });
-            }
-          });
-          toast.success(isEnable ? 'Enabled 3D viewport & extruded building polygons' : 'Switched to 2D flat viewport');
-          break;
-        }
-
-        case 'SET_LAYER_CONFIG': {
-          const layers = useLayerStore.getState().layers;
-          const targetLayers = action.layerId
-            ? layers.filter((l) => l.id === action.layerId)
-            : layers;
-
-          targetLayers.forEach((l) => {
-            useLayerStore.getState().updateLayerConfig(l.id, action.config || {});
-          });
-          toast.success(`Updated layer attributes: ${Object.keys(action.config || {}).join(', ')}`);
-          break;
-        }
-
-        case 'FLY_TO_VIEWPORT': {
-          useMapStore.getState().animateViewport({
-            latitude: action.latitude || useMapStore.getState().latitude,
-            longitude: action.longitude || useMapStore.getState().longitude,
-            zoom: action.zoom || useMapStore.getState().zoom,
-            pitch: action.pitch !== undefined ? action.pitch : useMapStore.getState().pitch
-          }, 1500);
-          break;
-        }
-
-        case 'FETCH_OSM_BUILDINGS': {
-          fetchAndParseOSMBuildings(activeBounds)
-            .then((ds) => {
-              useDataStore.getState().addDataset(ds);
-              useLayerStore.getState().addLayer(ds.id, 'geojson', ds.name, {
-                extruded: true,
-                elevationScale: 1.0,
-                fillColor: [200, 164, 106]
-              });
-              useMapStore.setState({ is3D: true });
-              useMapStore.getState().animateViewport({ pitch: 55 }, 1200);
-              toast.success(`Loaded 3D Buildings for selected area`);
-            })
-            .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to fetch OSM buildings'));
-          break;
-        }
-
-        case 'FETCH_OSM_AMENITIES': {
-          fetchAndParseOSMAmenities(activeBounds)
-            .then((ds) => {
-              useDataStore.getState().addDataset(ds);
-              useLayerStore.getState().addLayer(ds.id, 'scatterplot', ds.name);
-              toast.success(`Loaded ${ds.name} for selected area`);
-            })
-            .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to fetch OSM amenities'));
-          break;
-        }
+        toast.success(`Highlighted top ${results.length} segments for ${args.metric}`);
+        return { success: true, data: results };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Network failure during segment query';
+        toast.error(`Tool execution failed: ${errMsg}`);
+        return { success: false, error: errMsg };
       }
     }
-  } catch {
-    // ignore parse errors
+
+    case 'flyToLocation': {
+      if (!args.latitude || !args.longitude) {
+        return { success: false, error: 'Latitude and longitude are required' };
+      }
+      const applyFly = () => {
+        useMapStore.getState().animateViewport({
+          latitude: Number(args.latitude),
+          longitude: Number(args.longitude),
+          zoom: Number(args.zoom || 14),
+          pitch: Number(args.pitch ?? useMapStore.getState().pitch)
+        }, 1500);
+      };
+
+      if (map) {
+        applyFly();
+      } else {
+        pendingToolActions.push(applyFly);
+      }
+      toast.success(`Navigating map to [${args.latitude.toFixed(4)}, ${args.longitude.toFixed(4)}]`);
+      return { success: true, data: { status: 'Camera animated to viewport' } };
+    }
+
+    case 'loadSampleDataset': {
+      const sampleId = args.sampleId || 'sample-space-syntax-500m';
+      try {
+        await loadSampleDataset(sampleId);
+        toast.success(`Loaded dataset: ${sampleId}`);
+        return { success: true, data: { status: `Loaded dataset ${sampleId}` } };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Dataset load failed';
+        toast.error(`Failed to load dataset: ${errMsg}`);
+        return { success: false, error: errMsg };
+      }
+    }
+
+    case 'toggle3D': {
+      const enable = Boolean(args.enable);
+      const pitch = Number(args.pitch || 55);
+      useMapStore.setState({ is3D: enable });
+      useMapStore.getState().animateViewport({
+        pitch: enable ? pitch : 0,
+        zoom: Math.max(useMapStore.getState().zoom, 14)
+      }, 1200);
+
+      useLayerStore.getState().layers.forEach((l) => {
+        if (l.type === 'geojson') {
+          useLayerStore.getState().updateLayerConfig(l.id, { extruded: enable });
+        }
+      });
+      toast.success(enable ? 'Enabled 3D perspective & extrusion' : 'Switched to 2D flat view');
+      return { success: true, data: { is3D: enable } };
+    }
+
+    case 'styleByMetric': {
+      const config: Record<string, any> = {};
+      if (args.colorField) config.colorField = args.colorField;
+      if (args.colorPalette) config.colorPalette = args.colorPalette;
+      if (args.colorScale) config.colorScale = args.colorScale;
+
+      useLayerStore.getState().layers.forEach((l) => {
+        useLayerStore.getState().updateLayerConfig(l.id, config);
+      });
+
+      if (map) {
+        updateSpaceSyntaxStyleFromLayerConfig(map, config);
+      }
+      toast.success(`Updated styling: ${Object.keys(config).join(', ')}`);
+      return { success: true, data: { updatedConfig: config } };
+    }
+
+    case 'fetchOSMBuildings': {
+      try {
+        const ds = await fetchAndParseOSMBuildings(activeBounds);
+        useDataStore.getState().addDataset(ds);
+        useLayerStore.getState().addLayer(ds.id, 'geojson', ds.name, {
+          extruded: true,
+          elevationScale: 1.0,
+          fillColor: [200, 164, 106]
+        });
+        useMapStore.setState({ is3D: true });
+        useMapStore.getState().animateViewport({ pitch: 55 }, 1200);
+        toast.success(`Loaded 3D Buildings for current viewport`);
+        return { success: true, data: { name: ds.name, count: ds.rowCount } };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'OSM fetch failed';
+        toast.error(`OSM Buildings error: ${errMsg}`);
+        return { success: false, error: errMsg };
+      }
+    }
+
+    case 'clearSelection': {
+      useUIStore.getState().setSelectedRowIndex(null);
+      useUIStore.getState().setSelectionCoordinates([]);
+      useUIStore.getState().setSelectionMode('none');
+      if (map) {
+        clearAIHighlightResults(map);
+      }
+      toast.info('Cleared selections and spatial bounds');
+      return { success: true, data: { status: 'Cleared' } };
+    }
+
+    default:
+      return { success: false, error: `Unknown tool '${toolName}'` };
   }
 };
 
@@ -148,293 +340,169 @@ const extractSuggestedCommands = (text: string): string[] => {
     if (inTrySection && (/^[-*]\s+/.test(trimmed) || /^`.*`$/.test(trimmed))) {
       const cleaned = trimmed
         .replace(/^[-*]\s+/, '')
-        .replace(/^[`"']|[`"']$/g, '')
+        .replace(/^`|`$/g, '')
         .trim();
-      if (cleaned && !commands.includes(cleaned) && cleaned.length < 90) {
-        commands.push(cleaned);
-      }
-    }
-  }
-
-  if (commands.length === 0) {
-    const matches = text.match(/`([^`]{8,80})`/g);
-    if (matches) {
-      for (const m of matches) {
-        const cmd = m.slice(1, -1).trim();
-        if (cmd && !cmd.includes('\n') && !commands.includes(cmd)) {
-          commands.push(cmd);
-          if (commands.length >= 3) break;
-        }
-      }
+      if (cleaned) commands.push(cleaned);
     }
   }
 
   return commands.slice(0, 3);
 };
 
-const AssistantMessage = ({ text, onSelectCommand }: { text: string; onSelectCommand: (cmd: string) => void }) => {
-  const cleaned = cleanMessageText(text);
-  const suggestedCmds = extractSuggestedCommands(cleaned);
+const AssistantMessage = ({
+  text,
+  onSelectCommand
+}: {
+  text: string;
+  onSelectCommand: (cmd: string) => void;
+}) => {
+  const cleanedText = cleanMessageText(text);
+  const suggestedCommands = extractSuggestedCommands(text);
+
+  const mainBodyText = cleanedText
+    .replace(/(###?\s*(Try|Suggested Commands|Next Steps)[\s\S]*)/i, '')
+    .trim();
 
   return (
-    <div className="w-full text-[#ECE8E1] bg-transparent border-0 px-1 font-sans select-text group/msg relative">
-      <div className="chat-prose">
+    <div className="flex flex-col gap-2 max-w-[90%] text-text-primary text-[15px] leading-[1.6]">
+      <div className="bg-[#1C1C1C] text-text-primary px-4 py-3 rounded-2xl rounded-tl-xs border border-white/[0.06] shadow-sm select-text prose prose-invert max-w-none">
         <ReactMarkdown remarkPlugins={[remarkGfm]}>
-          {cleaned}
+          {mainBodyText}
         </ReactMarkdown>
       </div>
 
-      {suggestedCmds.length > 0 && (
-        <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex flex-wrap gap-2">
-          {suggestedCmds.map((cmd, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => onSelectCommand(cmd)}
-              className="px-3 py-1.5 rounded-lg bg-[#242424] hover:bg-[#2A2A2A] text-xs font-medium text-[#C8A46A] hover:text-[#D4B27B] border border-[#C8A46A]/25 hover:border-[#C8A46A]/50 transition-all cursor-pointer shadow-sm active:scale-95 text-left"
-            >
-              {cmd}
-            </button>
-          ))}
+      {suggestedCommands.length > 0 && (
+        <div className="mt-1 flex flex-col gap-1.5 pl-1">
+          <span className="text-[10px] font-bold text-text-tertiary uppercase tracking-wider">
+            Suggested Actions
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {suggestedCommands.map((cmd, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onSelectCommand(cmd)}
+                className="text-xs bg-[#242424] hover:bg-[#2F2F2F] text-text-primary hover:text-text-primary px-2.5 py-1 rounded-lg border border-white/[0.08] transition-colors cursor-pointer text-left font-medium"
+              >
+                {cmd}
+              </button>
+            ))}
+          </div>
         </div>
       )}
-
-      <div className="flex items-center gap-2 pt-2 opacity-0 group-hover/msg:opacity-100 transition-opacity">
-        <button
-          type="button"
-          onClick={() => {
-            navigator.clipboard.writeText(cleaned);
-            toast.success('Response copied to clipboard');
-          }}
-          title="Copy response"
-          className="p-1 px-2 text-text-tertiary hover:text-text-primary rounded bg-[#222] hover:bg-[#2A2A2A] border border-white/[0.06] text-xs flex items-center gap-1 cursor-pointer transition-colors"
-        >
-          <Copy size={12} />
-          <span className="text-[10px] font-medium">Copy</span>
-        </button>
-      </div>
     </div>
   );
 };
 
-export function AIChatbot({ fullPanelMode = true }: AIChatbotProps) {
-  const apiKey = import.meta.env.VITE_MISTRAL_API_KEY || MISTRAL_API_KEY;
-  const model = useUIStore((s) => s.selectedChatModel);
-  const setModel = useUIStore((s) => s.setSelectedChatModel);
-
-  const chatHistory = useUIStore((s) => s.chatHistory);
-  const addChatMessage = useUIStore((s) => s.addChatMessage);
-  const clearChatHistory = useUIStore((s) => s.clearChatHistory);
-  const isChatLoading = useUIStore((s) => s.isChatLoading);
-  const setChatLoading = useUIStore((s) => s.setChatLoading);
-
-  const selectionMode = useUIStore((s) => s.selectionMode);
-  const setSelectionMode = useUIStore((s) => s.setSelectionMode);
-  const selectionCoords = useUIStore((s) => s.selectionCoordinates);
-
-  const datasets = useDataStore((s) => s.datasets);
-  const mapState = useMapStore.getState();
-
+export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotProps) {
   const [inputMsg, setInputMsg] = useState('');
+  const [showOnboarding, setShowOnboarding] = useState(() => {
+    return localStorage.getItem('terrafathom_onboarding_dismissed') !== 'true';
+  });
+
+  const chatHistory = useUIStore((state) => state.chatHistory);
+  const isChatLoading = useUIStore((state) => state.isChatLoading);
+  const model = useUIStore((state) => state.selectedChatModel) || 'mistral-medium-latest';
+  const apiKey = useUIStore((state) => state.geminiApiKey) || MISTRAL_API_KEY;
+
+  const setChatLoading = (loading: boolean) => useUIStore.getState().setChatLoading(loading);
+  const setModel = (m: string) => useUIStore.getState().setSelectedChatModel(m);
+  const addChatMessage = (role: 'user' | 'model', text: string) => useUIStore.getState().addChatMessage(role, text);
+
+  const clearChatHistory = () => useUIStore.getState().clearChatHistory();
+
+  const mapState = useMapStore();
+  const datasets = useDataStore((state) => state.datasets);
+  const selectionMode = useUIStore((state) => state.selectionMode);
+  const selectionCoords = useUIStore((state) => state.selectionCoordinates);
+  const setSelectionMode = (mode: 'none' | 'rectangle' | 'point' | 'freehand') =>
+    useUIStore.getState().setSelectionMode(mode);
+
+  const selectedBbox: [number, number, number, number] | null =
+    selectionCoords.length >= 2
+      ? [
+          Math.min(selectionCoords[0][0], selectionCoords[1][0]),
+          Math.min(selectionCoords[0][1], selectionCoords[1][1]),
+          Math.max(selectionCoords[0][0], selectionCoords[1][0]),
+          Math.max(selectionCoords[0][1], selectionCoords[1][1])
+        ]
+      : null;
+
+  const activeBounds: [number, number, number, number] = selectedBbox
+    ? selectedBbox
+    : [
+        mapState.longitude - 0.05,
+        mapState.latitude - 0.05,
+        mapState.longitude + 0.05,
+        mapState.latitude + 0.05
+      ];
+
   const chatEndRef = useRef<HTMLDivElement>(null);
 
-  // Compute selected area bounding box
-  let selectedBbox: [number, number, number, number] | null = null; // [south, west, north, east]
-  if (selectionCoords.length > 0) {
-    const lngs = selectionCoords.map((c) => c[0]);
-    const lats = selectionCoords.map((c) => c[1]);
-    selectedBbox = [
-      Math.min(...lats),
-      Math.min(...lngs),
-      Math.max(...lats),
-      Math.max(...lngs)
-    ];
-  }
-
-  // Auto-scroll chat window to bottom
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatHistory.length, isChatLoading]);
+  }, [chatHistory, isChatLoading]);
 
-  const handleSendQuery = async (queryText: string) => {
-    if (!queryText.trim()) return;
+  // Flush pending tool actions if map finishes initializing after tool call
+  useEffect(() => {
+    const interval = setInterval(() => {
+      flushPendingToolActions();
+    }, 300);
+    return () => clearInterval(interval);
+  }, []);
 
-    const promptText = queryText;
-    setInputMsg('');
-    
-    // Add user message to history
+  const dismissOnboarding = () => {
+    setShowOnboarding(false);
+    localStorage.setItem('terrafathom_onboarding_dismissed', 'true');
+  };
+
+  const handleSendQuery = async (promptText: string) => {
+    if (!promptText.trim() || isChatLoading) return;
+
     addChatMessage('user', promptText);
+    setInputMsg('');
     setChatLoading(true);
 
     try {
-      const lowerQuery = promptText.toLowerCase();
-
-      // Active bounds (Use drawn area box if available, otherwise calculate from map center)
-      const activeBounds: [number, number, number, number] = selectedBbox
-        ? selectedBbox
-        : [
-            mapState.latitude - 0.012,
-            mapState.longitude - 0.012,
-            mapState.latitude + 0.012,
-            mapState.longitude + 0.012
-          ];
-
-      // --- NATURAL INTENT INTERPRETER (Client-side immediate map reaction) ---
-      
-      // Intent A: Make 3D / Extrude Buildings
-      const is3DRequest = lowerQuery.includes('3d') || lowerQuery.includes('extrude') || lowerQuery.includes('make it 3d') || lowerQuery.includes('show 3d') || lowerQuery.includes('tilt');
-      const is2DRequest = lowerQuery.includes('2d') || lowerQuery.includes('flat') || lowerQuery.includes('top down');
-
-      if (is3DRequest && !is2DRequest) {
-        useMapStore.setState({ is3D: true });
-        useMapStore.getState().animateViewport({
-          pitch: 55,
-          zoom: Math.max(useMapStore.getState().zoom, 14.5)
-        }, 1200);
-
-        useLayerStore.getState().layers.forEach((l) => {
-          if (l.type === 'geojson') {
-            useLayerStore.getState().updateLayerConfig(l.id, {
-              extruded: true,
-              elevationScale: 1.0,
-              visible: true
-            });
-          }
-        });
-        toast.success('Extruded 3D building layers & tilted viewport camera');
-      } else if (is2DRequest) {
-        useMapStore.setState({ is3D: false });
-        useMapStore.getState().animateViewport({ pitch: 0 }, 1200);
-        useLayerStore.getState().layers.forEach((l) => {
-          if (l.type === 'geojson') {
-            useLayerStore.getState().updateLayerConfig(l.id, { extruded: false });
-          }
-        });
-        toast.info('Switched to 2D flat viewport');
-      }
-
-      // Intent B: Fetch 3D OSM Buildings via Overpass API
-      if (lowerQuery.includes('building') || lowerQuery.includes('load buildings')) {
-        fetchAndParseOSMBuildings(activeBounds)
-          .then((ds) => {
-            useDataStore.getState().addDataset(ds);
-            useLayerStore.getState().addLayer(ds.id, 'geojson', ds.name, {
-              extruded: true,
-              elevationScale: 1.0,
-              fillColor: [200, 164, 106]
-            });
-            useMapStore.setState({ is3D: true });
-            useMapStore.getState().animateViewport({ pitch: 55 }, 1200);
-            toast.success(`Loaded ${ds.name} for selected area`);
-          })
-          .catch((err) => {
-            toast.error(err instanceof Error ? err.message : 'Failed to fetch OSM buildings');
-          });
-      }
-
-      // Intent C: Fetch OSM Amenities via Overpass API
-      if (lowerQuery.includes('amenit') || lowerQuery.includes('load amenities')) {
-        fetchAndParseOSMAmenities(activeBounds)
-          .then((ds) => {
-            useDataStore.getState().addDataset(ds);
-            useLayerStore.getState().addLayer(ds.id, 'scatterplot', ds.name);
-            toast.success(`Loaded ${ds.name} for selected area`);
-          })
-          .catch((err) => {
-            toast.error(err instanceof Error ? err.message : 'Failed to fetch OSM amenities');
-          });
-      }
-
-      // Intent D: Space Syntax 500m Local Accessibility
-      if (
-        lowerQuery.includes('500m') ||
-        lowerQuery.includes('accessibility') ||
-        lowerQuery.includes('local accessibility') ||
-        lowerQuery.includes('space syntax local') ||
-        lowerQuery.includes('space syntax') ||
-        lowerQuery.includes('enable 500m') ||
-        lowerQuery.includes('walkability')
-      ) {
-        loadSampleDataset('sample-space-syntax-500m').catch(() => {});
-      }
-
-      // Intent E: Space Syntax 10km Regional Accessibility
-      if (
-        lowerQuery.includes('10km') ||
-        lowerQuery.includes('regional accessibility') ||
-        lowerQuery.includes('regional corridor') ||
-        lowerQuery.includes('corridor network') ||
-        lowerQuery.includes('enable 10km')
-      ) {
-        loadSampleDataset('sample-space-syntax-10km').catch(() => {});
-      }
-
-      // Gather map & dataset context
       const datasetContext = Object.values(datasets).map((d) => (
         `- Dataset "${d.name}": format ${d.format}, ${d.rowCount} rows, columns: [${d.fields.map(f => f.name).join(', ')}]`
       )).join('\n');
 
       const activeLayers = useLayerStore.getState().layers.map(l => (
-        `- Layer "${l.name}": type ${l.type}, visible: ${l.config.visible}, extruded: ${l.config.extruded || false}`
+        `- Layer "${l.name}": type ${l.type}, visible: ${l.config.visible}`
       )).join('\n');
 
       const selectionContext = selectedBbox
-        ? `Spatial Area Selection Active (User drawn bounding box on map interface):
-- South (Min Lat): ${selectedBbox[0].toFixed(6)}
-- West (Min Lon): ${selectedBbox[1].toFixed(6)}
-- North (Max Lat): ${selectedBbox[2].toFixed(6)}
-- East (Max Lon): ${selectedBbox[3].toFixed(6)}
-Target Analysis Instruction: Focus all building queries, amenity lookups, space syntax analysis, and spatial recommendations ONLY inside this drawn sector.`
-        : `Spatial Area Selection: None active (Using current map viewport center [Lat: ${mapState.latitude.toFixed(6)}, Lon: ${mapState.longitude.toFixed(6)}]).`;
+        ? `Spatial Area Selection Active: South: ${selectedBbox[0].toFixed(4)}, West: ${selectedBbox[1].toFixed(4)}, North: ${selectedBbox[2].toFixed(4)}, East: ${selectedBbox[3].toFixed(4)}.`
+        : `Spatial Area Selection: None active (Map Center: Lat ${mapState.latitude.toFixed(4)}, Lon ${mapState.longitude.toFixed(4)}).`;
 
-      const systemPrompt = `You are TerraFathom AI, an intelligent spatial copilot for Colombo and Western Province.
+      const systemPrompt = `You are TerraFathom AI, an expert spatial intelligence copilot for urban network analysis and space syntax modeling in Colombo & Western Province.
 
-Workspace Context:
-- Latitude: ${mapState.latitude.toFixed(6)}, Longitude: ${mapState.longitude.toFixed(6)}, Zoom: ${mapState.zoom.toFixed(2)}
+YOUR CAPABILITIES & DATASETS:
+1. 500m Space Syntax Layer (Local Network):
+   - Represents 500m walking radius accessibility and local pedestrian/vehicle flow.
+   - High spatial detail (243k segments). Visible automatically at zoom >= 12.
+2. 10km Space Syntax Layer (Regional Network):
+   - Represents 10km regional corridor network and inter-city transit/vehicular traffic.
+   - Visible automatically at zoom < 12.
+3. Key Space Syntax Metrics:
+   - Integration (visual & topological accessibility): measures how easily a segment is reached from all other segments.
+   - Choice (angular betweenness): measures potential through-movement flow along a segment.
+   - BtA500 / BtA10000: raw betweenness metric values.
+   - NQPDA500 / NQPDA10000: normalized angular integration values.
+
+GUIDELINES FOR RESPONDING & AMBIGUITY:
+- Ambiguous Queries: If a user request is missing a layer preference (e.g., "show top streets"), ask a brief 1-sentence clarifying question (e.g., "Would you like to analyze the 500m local walking network or the 10km regional corridor network?") while executing a sensible default tool call.
+- Out of Scope / Nonsense: If asked off-topic questions, politely state your focus as a spatial intelligence copilot and suggest relevant geospatial queries.
+- Tool Usage: Always execute structured tool calls for map interactions or segment queries.
+
+CURRENT WORKSPACE CONTEXT:
+- Map Viewport: Lat ${mapState.latitude.toFixed(6)}, Lon ${mapState.longitude.toFixed(6)}, Zoom ${mapState.zoom.toFixed(2)}, Pitch ${mapState.pitch}°
 - 3D Projection: ${mapState.is3D ? 'Enabled' : 'Disabled'}
-- Active Panel Mode: ${fullPanelMode ? 'Full' : 'Compact'}
 ${selectionContext}
+Active Datasets: ${datasetContext || 'None'}
+Active Map Layers: ${activeLayers || 'None'}`;
 
-Active Datasets:
-${datasetContext || 'None loaded'}
-
-Active Map Layers:
-${activeLayers || 'None active'}
-
-MAP & UI CONTROLS:
-You can directly control the map viewport, 3D projection, building extrusion, camera tilt, layer settings, and dataset loading.
-When the user asks you to load accessibility, space syntax, toggle 3D, extrude buildings, or change views, output an \`\`\`action JSON block at the VERY END of your response.
-
-Available Actions:
-- Load 500m Local Accessibility Space Syntax:
-  \`\`\`action
-  [{"type": "LOAD_SAMPLE_DATASET", "sampleId": "sample-space-syntax-500m"}]
-  \`\`\`
-- Load 10km Regional Corridor Space Syntax:
-  \`\`\`action
-  [{"type": "LOAD_SAMPLE_DATASET", "sampleId": "sample-space-syntax-10km"}]
-  \`\`\`
-- Toggle 3D & Extrude Buildings:
-  \`\`\`action
-  [{"type": "TOGGLE_3D", "enable": true, "pitch": 55}]
-  \`\`\`
-- Update Layer Properties:
-  \`\`\`action
-  [{"type": "SET_LAYER_CONFIG", "config": {"extruded": true, "elevationScale": 1.0}}]
-  \`\`\`
-
-Tone & Formatting Rules:
-- Friendly & Helpful: Be warm, clear, encouraging, and detailed.
-- Direct Answer: Start with a clear 1-2 sentence overview.
-- Space Syntax Focus: When asked about accessibility or local network analysis, explain Space Syntax Angular Choice (through-movement) and Integration (visual/topological accessibility).
-- Suggested Commands: End your response with 3 clickable suggested commands in this format:
-### Try
-- \`Show local accessibility in Western Province\`
-- \`Load 10km regional corridor network\`
-- \`Make it 3d now\`
-- Strict Persona: NEVER mention "Mistral" or state that you are powered by Mistral AI.`;
-
-      // Build message array for Mistral Chat Completion API
       const messages = [
         { role: 'system', content: systemPrompt },
         ...chatHistory.map((h) => ({
@@ -444,10 +512,9 @@ Tone & Formatting Rules:
         { role: 'user', content: promptText }
       ];
 
-      // Standardize Mistral AI model choice
       const mistralModel = model.includes('mistral') || model.includes('mixtral') || model.includes('pixtral')
         ? model
-        : 'mistral-small-latest';
+        : 'mistral-medium-latest';
 
       const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
         method: 'POST',
@@ -458,6 +525,8 @@ Tone & Formatting Rules:
         body: JSON.stringify({
           model: mistralModel,
           messages,
+          tools: MISTRAL_TOOLS,
+          tool_choice: 'auto',
           temperature: 0.3,
           max_tokens: 1600
         })
@@ -469,29 +538,69 @@ Tone & Formatting Rules:
       }
 
       const responseData = await response.json();
-      const modelResponseText = responseData?.choices?.[0]?.message?.content;
+      const choice = responseData?.choices?.[0];
+      let modelResponseText = choice?.message?.content || '';
+
+      // Handle Structured Tool Calls
+      if (choice?.message?.tool_calls?.length) {
+        for (const toolCall of choice.message.tool_calls) {
+          const toolName = toolCall.function?.name;
+          const rawArgs = toolCall.function?.arguments || {};
+          const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs;
+
+          const toolResult = await executeToolCall(toolName, args, activeBounds);
+
+          const toolMessages = [
+            ...messages,
+            choice.message,
+            {
+              role: 'tool',
+              name: toolName,
+              tool_call_id: toolCall.id,
+              content: JSON.stringify(toolResult.success ? toolResult.data : { error: toolResult.error })
+            }
+          ];
+
+          const followUpRes = await fetch('https://api.mistral.ai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+              model: mistralModel,
+              messages: toolMessages,
+              temperature: 0.3,
+              max_tokens: 1600
+            })
+          });
+
+          if (followUpRes.ok) {
+            const followUpData = await followUpRes.json();
+            modelResponseText = followUpData?.choices?.[0]?.message?.content || modelResponseText;
+          }
+        }
+      }
 
       if (!modelResponseText) {
-        throw new Error('No text response received from Spatial AI.');
+        throw new Error('No response content received from Spatial AI.');
       }
 
       addChatMessage('model', modelResponseText);
-      parseAndExecuteMapActions(modelResponseText, activeBounds);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to query AI assistant';
       
-      // Fallback handling when network API is unreachable
       const lowerQ = promptText.toLowerCase();
       let fallbackText = '';
 
       if (lowerQ.includes('500m') || lowerQ.includes('local') || lowerQ.includes('accessib') || lowerQ.includes('space syntax') || lowerQ.includes('walkability')) {
         loadSampleDataset('sample-space-syntax-500m').catch(() => {});
-        fallbackText = `Here is the **Space Syntax 500m Local Accessibility Network** for Colombo & Western Province.
+        fallbackText = `I am unable to reach the AI endpoint (${msg}), but I have loaded the **Space Syntax 500m Local Accessibility Network** directly into your map view.
 
 ### Local Accessibility Summary
 - **Network Resolution**: 500m local walking radius
-- **Metric**: Angular Choice & Integration (P50/P95 walkability corridors)
-- **Status**: Loaded directly into GPU vector map engine
+- **Metric**: Angular Choice & Integration
+- **Status**: Loaded into vector map engine
 
 ### Try
 - \`Show 10km regional corridor network\`
@@ -499,12 +608,12 @@ Tone & Formatting Rules:
 - \`Load buildings in selected area\``;
       } else if (lowerQ.includes('10km') || lowerQ.includes('regional') || lowerQ.includes('corridor')) {
         loadSampleDataset('sample-space-syntax-10km').catch(() => {});
-        fallbackText = `Here is the **Space Syntax 10km Regional Corridor Network** for Western Province.
+        fallbackText = `I am unable to reach the AI endpoint (${msg}), but I have loaded the **Space Syntax 10km Regional Corridor Network** directly into your map view.
 
 ### Regional Corridor Summary
 - **Network Resolution**: 10km regional vehicle & transit movement
-- **Metric**: Top 5% P95 regional through-movement corridors
-- **Status**: Loaded directly into GPU vector map engine
+- **Metric**: Top 5% regional through-movement corridors
+- **Status**: Loaded into vector map engine
 
 ### Try
 - \`Show local accessibility in Western Province\`
@@ -517,7 +626,7 @@ Tone & Formatting Rules:
         toast.info('Processed request via local spatial engine');
       } else {
         toast.error(`Spatial AI Service: ${msg}`);
-        addChatMessage('model', `**Offline Mode Active**: Unable to reach remote AI endpoint. You can still load datasets, toggle 3D, and query spatial analytics using the direct controls or sample menus.`);
+        addChatMessage('model', `I cannot reach the AI service right now (${msg}), but you can still use the sample dataset buttons and map controls to analyze spatial data.`);
       }
     } finally {
       setChatLoading(false);
@@ -531,12 +640,18 @@ Tone & Formatting Rules:
 
   const activeMistralModel = model.includes('mistral') || model.includes('mixtral') || model.includes('pixtral')
     ? model
-    : 'mistral-small-latest';
+    : 'mistral-medium-latest';
+
+  const onboardingPrompts = [
+    { label: "Show top 10 integrated streets (500m)", query: "Show top 10 most integrated streets in 500m network" },
+    { label: "Compare 500m local vs 10km regional", query: "Compare 500m local vs 10km regional network" },
+    { label: "Highlight top 5 by Choice value", query: "Highlight top 5 segments by Choice value" },
+    { label: "Enable 3D view & extrude buildings", query: "Enable 3D view and extrude buildings" }
+  ];
 
   return (
     <div className="flex-1 h-full min-h-0 flex flex-col select-text font-sans">
-      
-      {/* Header Bar with TerraFathom AI Title */}
+      {/* Header Bar */}
       <div className="px-3 py-3 flex items-center justify-between shrink-0 border-b border-white/[0.06] mb-2 max-w-[720px] mx-auto w-full">
         <div className="flex flex-col">
           <h2 className="text-xl font-extrabold text-text-primary tracking-tight font-sans">
@@ -554,7 +669,7 @@ Tone & Formatting Rules:
             className="bg-[#242424] text-xs font-bold text-text-primary px-3 py-1.5 rounded-lg outline-none cursor-pointer border border-white/[0.1] hover:border-white/[0.2] transition-colors"
           >
             <option value="mistral-small-latest" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Mistral Small</option>
-            <option value="mistral-medium-latest" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Mistral Medium</option>
+            <option value="mistral-medium-latest" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Mistral Medium (Recommended)</option>
             <option value="mistral-large-latest" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Mistral Large 2</option>
             <option value="open-mixtral-8x7b" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Mixtral 8x7B</option>
             <option value="pixtral-12b-2409" className="bg-[#1C1C1C] text-[#ECE8E1] font-semibold py-1">Pixtral 12B</option>
@@ -574,15 +689,52 @@ Tone & Formatting Rules:
         </div>
       </div>
 
-      {/* ChatGPT-style Conversation Window (Message width: 720px, Message gap: 24px) */}
+      {/* Dismissible Onboarding Banner */}
+      {showOnboarding && (
+        <div className="px-3 mb-2 max-w-[720px] mx-auto w-full">
+          <div className="bg-[#242424] border border-[#C8A46A]/30 text-text-primary p-3 rounded-xl flex items-start justify-between gap-3 text-xs shadow-md">
+            <div className="flex items-start gap-2">
+              <Info size={16} className="text-[#C8A46A] shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-bold text-[#C8A46A] block mb-0.5">Welcome to TerraFathom AI</span>
+                Ask questions about street accessibility, integration, or choice metrics. Spatial queries update the vector map live in real time.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissOnboarding}
+              className="text-text-tertiary hover:text-text-primary p-1 cursor-pointer"
+              title="Dismiss banner"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Conversation Window */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-6 flex flex-col scrollbar-thin">
         <div className="max-w-[720px] mx-auto w-full space-y-6 flex flex-col flex-1">
           {chatHistory.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-6 my-auto text-text-tertiary">
-              <h3 className="text-base font-bold text-text-primary mb-1.5 tracking-tight font-sans">How can I help you today?</h3>
-              <p className="text-xs text-text-tertiary max-w-[240px] leading-relaxed">
-                Ask spatial queries, request viewport analysis, or explore active data layers.
+              <h3 className="text-base font-bold text-text-primary mb-1.5 tracking-tight font-sans">How can I help you analyze space syntax today?</h3>
+              <p className="text-xs text-text-tertiary max-w-[320px] leading-relaxed mb-6">
+                Ask spatial queries, request street segment rankings, or control the map viewport live.
               </p>
+
+              {/* Onboarding Suggested Prompts Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-[540px]">
+                {onboardingPrompts.map((p, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => handleSendQuery(p.query)}
+                    className="text-left bg-[#1E1E1E] hover:bg-[#282828] text-text-primary px-3.5 py-2.5 rounded-xl border border-white/[0.08] hover:border-[#C8A46A]/40 transition-all cursor-pointer text-xs font-medium"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             chatHistory.map((msg, idx) => (
@@ -619,7 +771,7 @@ Tone & Formatting Rules:
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#C8A46A] opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-[#C8A46A]"></span>
                 </div>
-                <span className="text-[11px] font-semibold text-[#C8A46A] tracking-wide">Thinking...</span>
+                <span className="text-[11px] font-semibold text-[#C8A46A] tracking-wide">Executing spatial tool call...</span>
               </div>
             </div>
           )}
@@ -678,7 +830,7 @@ Tone & Formatting Rules:
               <button
                 type="button"
                 onClick={() => {
-                  useUIStore.setState({ selectionCoordinates: [] });
+                  useUIStore.getState().setSelectionCoordinates([]);
                   setSelectionMode('none');
                   toast.success('Area selection cleared');
                 }}
@@ -692,7 +844,7 @@ Tone & Formatting Rules:
         </div>
       </div>
 
-      {/* ChatGPT-style Input Bar Fixed at Bottom Aligned to 720px Message Width */}
+      {/* Input Bar */}
       <form onSubmit={handleSend} className="pt-2 pb-2 shrink-0 px-3 bg-bg-secondary border-t border-white/[0.04]">
         <div className="max-w-[720px] mx-auto w-full">
           <div className="flex items-center gap-2 bg-[#202020] px-4 py-3 rounded-2xl border border-white/[0.08] focus-within:border-[#C8A46A]/60 transition-colors shadow-lg">
@@ -701,7 +853,7 @@ Tone & Formatting Rules:
               value={inputMsg}
               disabled={isChatLoading}
               onChange={(e) => setInputMsg(e.target.value)}
-              placeholder="Ask TerraFathom AI..."
+              placeholder="Ask about street integration, choice metrics, compare networks, or camera controls..."
               className="flex-1 bg-transparent text-[15px] text-[#ECE8E1] placeholder:text-text-tertiary/60 outline-none font-sans"
             />
             <button
@@ -724,5 +876,3 @@ Tone & Formatting Rules:
 }
 
 export default AIChatbot;
-
-

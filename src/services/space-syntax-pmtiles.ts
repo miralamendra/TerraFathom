@@ -6,7 +6,11 @@ export type SpaceSyntaxMetric = string;
 
 let pmtilesRegistered = false;
 
-export function registerPMTilesProtocol() {
+export function prefetchSpaceSyntaxDatasets(): void {
+  // No-op: PMTiles tiles are now range-requested on demand per viewport
+}
+
+export function registerPMTilesProtocol(): void {
   if (!pmtilesRegistered) {
     try {
       const protocol = new pmtiles.Protocol();
@@ -25,7 +29,6 @@ export function buildColorRampExpression(
 ) {
   const fieldKey = colorField || 'choice';
 
-  // Hyper-Rich, Highly Saturated Neon/Vivid Color Palettes
   let colors = ['#0022ff', '#00ccff', '#00ff66', '#ffea00', '#ff6600', '#ff0033'];
 
   if (palette === 'viridis') {
@@ -46,22 +49,18 @@ export function buildColorRampExpression(
     colors = ['#003815', '#008537', '#00d659', '#66ff99', '#e0ffed'];
   }
 
-  // Dynamic field key getter with property fallbacks
   const getFieldExpr = [
     'coalesce',
     ['get', fieldKey],
     ['get', fieldKey.toLowerCase()],
     ['get', fieldKey.toUpperCase()],
+    ['get', 'integration'],
+    ['get', 'choice'],
     ['get', 'BtA500'],
     ['get', 'BtA10000'],
-    ['get', 'BtA10k'],
-    ['get', 'choice_500m'],
-    ['get', 'choice_10k'],
-    ['get', 'choice'],
     0
   ];
 
-  // Quantize / Step Bucket Mode
   if (colorScale === 'quantize') {
     if (fieldKey.includes('NQPDA') || fieldKey.includes('integration')) {
       return [
@@ -87,7 +86,6 @@ export function buildColorRampExpression(
     ];
   }
 
-  // Linear Scale Mode
   if (colorScale === 'linear') {
     if (fieldKey.includes('NQPDA') || fieldKey.includes('integration')) {
       return [
@@ -99,102 +97,34 @@ export function buildColorRampExpression(
         1.3, colors[2],
         1.9, colors[3],
         2.5, colors[4],
-        3.4, colors[colors.length - 1]
+        3.1, colors[colors.length - 1]
       ];
     }
     return [
       'interpolate',
       ['linear'],
       getFieldExpr,
-      0, colors[0],
-      500, colors[1],
-      2000, colors[2],
-      5000, colors[3],
-      10000, colors[4],
-      18000, colors[colors.length - 1]
-    ];
-  }
-
-  // Superior Scientific Quantile & Logarithmic Scale Mode for Space Syntax Skewed Power-Law Distributions
-  if (fieldKey.includes('NQPDA') || fieldKey.includes('integration') || fieldKey.includes('LAC') || fieldKey.includes('LSin')) {
-    return [
-      'interpolate',
-      ['linear'],
-      getFieldExpr,
-      0.1, colors[0],
-      0.6, colors[1],
-      1.2, colors[2],
-      1.8, colors[3],
-      2.4, colors[4],
-      3.4, colors[colors.length - 1]
-    ];
-  } else if (fieldKey.includes('LLen') || fieldKey.includes('Len') || fieldKey.includes('length') || fieldKey.includes('MAD')) {
-    return [
-      'interpolate',
-      ['linear'],
-      getFieldExpr,
       10, colors[0],
-      80, colors[1],
-      300, colors[2],
-      800, colors[3],
-      2000, colors[4],
-      5000, colors[colors.length - 1]
-    ];
-  } else if (fieldKey.includes('Conn') || fieldKey.includes('connectivity') || fieldKey.includes('Lnk')) {
-    return [
-      'interpolate',
-      ['linear'],
-      getFieldExpr,
-      1, colors[0],
-      3, colors[1],
-      5, colors[2],
-      8, colors[3],
-      10, colors[4],
-      14, colors[colors.length - 1]
+      200, colors[1],
+      800, colors[2],
+      2000, colors[3],
+      5000, colors[4],
+      15000, colors[colors.length - 1]
     ];
   }
 
-  // Choice / Betweenness Power-Law Quantile Breaks (Academic Standard)
+  // Default quantile-like interpolation
   return [
     'interpolate',
     ['linear'],
     getFieldExpr,
     0, colors[0],
-    30, colors[1],
-    150, colors[2],
-    600, colors[3],
-    2000, colors[4],
-    8000, colors[colors.length - 1]
+    100, colors[1],
+    500, colors[2],
+    1500, colors[3],
+    4000, colors[4],
+    10000, colors[colors.length - 1]
   ];
-}
-
-const datasetBlobCache: Record<string, string> = {};
-
-export function prefetchSpaceSyntaxDatasets(): void {
-  if (typeof window === 'undefined') return;
-  const base = import.meta.env.BASE_URL || '/';
-  const origin = window.location.origin;
-  const cleanBase = base.endsWith('/') ? base : `${base}/`;
-
-  const files = ['500.geojson.gz', '10km.geojson.gz'];
-
-  files.forEach(async (file) => {
-    const url = `${origin}${cleanBase}data/${file}`;
-    if (datasetBlobCache[url]) return;
-
-    try {
-      const res = await fetch(url);
-      if (res.ok && res.body && typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('gzip');
-        const decompressed = res.body.pipeThrough(ds);
-        const jsonText = await new Response(decompressed).text();
-        const blob = new Blob([jsonText], { type: 'application/json' });
-        datasetBlobCache[url] = URL.createObjectURL(blob);
-      }
-    } catch (e) {
-      // Quiet background prefetch
-    }
-  });
 }
 
 export function loadSpaceSyntaxPMTilesLayer(
@@ -204,128 +134,106 @@ export function loadSpaceSyntaxPMTilesLayer(
 ): void {
   if (!map) return;
 
-  const sourceId = 'space-syntax-pmtiles-source';
-  const layerId = 'space-syntax-pmtiles-layer';
+  registerPMTilesProtocol();
 
   const applyLayer = () => {
-    if (map.getLayer(layerId)) {
-      map.removeLayer(layerId);
-    }
-
-    if (map.getSource(sourceId)) {
-      map.removeSource(sourceId);
-    }
-
     const base = import.meta.env.BASE_URL || '/';
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const cleanBase = base.endsWith('/') ? base : `${base}/`;
-    
-    const fileName = (metric.includes('10000') || metric.includes('10k') || metric.includes('BtA10000'))
-      ? '10km.geojson'
-      : '500.geojson';
 
-    const gzUrl = `${origin}${cleanBase}data/${fileName}.gz`;
-    const rawUrl = `${origin}${cleanBase}data/${fileName}`;
+    const source500mId = 'segments-500m-source';
+    const layer500mId = 'segments-500m-layer';
+
+    const source10kmId = 'segments-10km-source';
+    const layer10kmId = 'segments-10km-layer';
 
     const colorField = configOverrides?.colorField || metric;
     const colorPalette = configOverrides?.colorPalette || 'space-syntax';
     const colorScale = configOverrides?.colorScale || 'quantile';
     const colorRamp = buildColorRampExpression(colorField, colorPalette, colorScale);
-    
+
     const strokeWidth = configOverrides?.strokeWidth ?? 1.0;
     const opacity = configOverrides?.opacity ?? 1.0;
 
-    const renderGeoJSON = (dataOrUrl: any) => {
-      if (map.getLayer(layerId)) map.removeLayer(layerId);
-      if (map.getSource(sourceId)) map.removeSource(sourceId);
-
-      map.addSource(sourceId, {
-        type: 'geojson',
-        data: dataOrUrl,
-        tolerance: 0.2,
-        buffer: 64,
+    // 1. Add 10km regional layer (visible maxzoom: 12)
+    if (!map.getSource(source10kmId)) {
+      map.addSource(source10kmId, {
+        type: 'vector',
+        url: `pmtiles://${origin}${cleanBase}data/segments_10km.pmtiles`,
+        promoteId: 'segment_id'
       });
+    }
 
-      const layerSpec: maplibregl.LayerSpecification = {
-        id: layerId,
+    if (!map.getLayer(layer10kmId)) {
+      map.addLayer({
+        id: layer10kmId,
         type: 'line',
-        source: sourceId,
+        source: source10kmId,
+        'source-layer': 'segments',
+        minzoom: 4,
+        maxzoom: 12,
         layout: {
           'line-cap': 'butt',
           'line-join': 'miter',
-          'line-miter-limit': 3,
           visibility: 'visible',
         },
         paint: {
           'line-width': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            9, Math.max(0.75, strokeWidth * 0.75),
-            12, Math.max(1.25, strokeWidth * 1.25),
-            15, Math.max(2.5, strokeWidth * 2.5),
-            18, Math.max(4.5, strokeWidth * 4.5)
+            'case',
+            ['boolean', ['feature-state', 'highlighted'], false],
+            6.0,
+            ['interpolate', ['linear'], ['zoom'], 4, 0.5, 12, 2.0]
           ],
-          'line-color': colorRamp as any,
+          'line-color': [
+            'case',
+            ['boolean', ['feature-state', 'highlighted'], false],
+            '#ff0055',
+            colorRamp as any
+          ],
           'line-opacity': opacity,
-          'line-blur': 0,
+        }
+      });
+    }
+
+    // 2. Add 500m local layer (visible minzoom: 12)
+    if (!map.getSource(source500mId)) {
+      map.addSource(source500mId, {
+        type: 'vector',
+        url: `pmtiles://${origin}${cleanBase}data/segments_500m.pmtiles`,
+        promoteId: 'segment_id'
+      });
+    }
+
+    if (!map.getLayer(layer500mId)) {
+      map.addLayer({
+        id: layer500mId,
+        type: 'line',
+        source: source500mId,
+        'source-layer': 'segments',
+        minzoom: 12,
+        maxzoom: 18,
+        layout: {
+          'line-cap': 'butt',
+          'line-join': 'miter',
+          visibility: 'visible',
         },
-      };
-
-      map.addLayer(layerSpec);
-    };
-
-    const fetchAndDecompressBlob = async (url: string): Promise<string | null> => {
-      if (datasetBlobCache[url]) {
-        return datasetBlobCache[url];
-      }
-      try {
-        const res = await fetch(url);
-        if (res.ok && res.body && typeof DecompressionStream !== 'undefined') {
-          const ds = new DecompressionStream('gzip');
-          const decompressed = res.body.pipeThrough(ds);
-          const jsonText = await new Response(decompressed).text();
-          const blob = new Blob([jsonText], { type: 'application/json' });
-          const blobUrl = URL.createObjectURL(blob);
-          datasetBlobCache[url] = blobUrl;
-          return blobUrl;
+        paint: {
+          'line-width': [
+            'case',
+            ['boolean', ['feature-state', 'highlighted'], false],
+            7.0,
+            ['interpolate', ['linear'], ['zoom'], 12, Math.max(1.0, strokeWidth), 16, Math.max(3.0, strokeWidth * 3.0)]
+          ],
+          'line-color': [
+            'case',
+            ['boolean', ['feature-state', 'highlighted'], false],
+            '#ff0055',
+            colorRamp as any
+          ],
+          'line-opacity': opacity,
         }
-      } catch (e) {
-        console.error('Failed to fetch/decompress dataset:', url, e);
-      }
-      return null;
-    };
-
-    const loadDataset = async () => {
-      // 1. Check in-memory prefetch cache
-      if (datasetBlobCache[gzUrl]) {
-        renderGeoJSON(datasetBlobCache[gzUrl]);
-        return;
-      }
-
-      // 2. Try fetching & decompressing 9.5MB gzipped file directly
-      const blobUrl = await fetchAndDecompressBlob(gzUrl);
-      if (blobUrl) {
-        renderGeoJSON(blobUrl);
-        return;
-      }
-
-      // 3. Dev server fallback to raw JSON
-      try {
-        const res = await fetch(rawUrl, { method: 'HEAD' });
-        if (res.ok) {
-          renderGeoJSON(rawUrl);
-          return;
-        }
-      } catch (e) {
-        // Fallback
-      }
-
-      // 4. Sample fallback if all else fails
-      renderGeoJSON(`${origin}${cleanBase}data/space-syntax-sample.json`);
-    };
-
-    loadDataset();
+      });
+    }
   };
 
   if (map.isStyleLoaded()) {
@@ -335,53 +243,10 @@ export function loadSpaceSyntaxPMTilesLayer(
   }
 }
 
-export function updateSpaceSyntaxStyleFromLayerConfig(
-  map: maplibregl.Map,
-  config: Partial<LayerConfig>
-): void {
+export function clearAIHighlightResults(map: maplibregl.Map): void {
   if (!map) return;
-  const layerId = 'space-syntax-pmtiles-layer';
-
-  if (!map.getLayer(layerId)) return;
-
-  if (config.visible !== undefined) {
-    map.setLayoutProperty(layerId, 'visibility', config.visible ? 'visible' : 'none');
-  }
-
-  if (config.opacity !== undefined) {
-    map.setPaintProperty(layerId, 'line-opacity', config.opacity);
-  }
-
-  if (config.strokeWidth !== undefined) {
-    const sw = config.strokeWidth;
-    map.setPaintProperty(layerId, 'line-width', [
-      'interpolate',
-      ['linear'],
-      ['zoom'],
-      9, Math.max(0.75, sw * 0.75),
-      12, Math.max(1.25, sw * 1.25),
-      15, Math.max(2.5, sw * 2.5),
-      18, Math.max(4.5, sw * 4.5)
-    ]);
-  }
-
-  if (config.colorMode === 'fixed' && (config.strokeColor || config.fillColor)) {
-    const [r, g, b] = config.strokeColor || config.fillColor || [200, 164, 106];
-    map.setPaintProperty(layerId, 'line-color', `rgb(${r}, ${g}, ${b})`);
-  } else if (config.colorField || config.colorPalette || config.colorScale) {
-    const ramp = buildColorRampExpression(
-      config.colorField || 'choice',
-      config.colorPalette || 'space-syntax',
-      config.colorScale || 'quantile'
-    );
-    map.setPaintProperty(layerId, 'line-color', ramp as any);
-  }
-}
-
-export function unloadSpaceSyntaxPMTilesLayer(map: maplibregl.Map): void {
-  if (!map) return;
-  const sourceId = 'space-syntax-pmtiles-source';
-  const layerId = 'space-syntax-pmtiles-layer';
+  const layerId = 'ai-highlight-results-layer';
+  const sourceId = 'ai-highlight-results-source';
 
   if (map.getLayer(layerId)) {
     map.removeLayer(layerId);
@@ -389,4 +254,164 @@ export function unloadSpaceSyntaxPMTilesLayer(map: maplibregl.Map): void {
   if (map.getSource(sourceId)) {
     map.removeSource(sourceId);
   }
+}
+
+export function renderAIHighlightResults(
+  map: maplibregl.Map,
+  results: any[],
+  _layerType: '500m' | '10km' = '500m'
+): void {
+  if (!map) return;
+
+  clearAIHighlightResults(map);
+
+  if (!results || results.length === 0) return;
+
+  let minLon = 180, minLat = 90, maxLon = -180, maxLat = -90;
+  const features: any[] = [];
+
+  for (const item of results) {
+    if (!item.geometry) continue;
+    try {
+      const geom = typeof item.geometry === 'string' ? JSON.parse(item.geometry) : item.geometry;
+      features.push({
+        type: 'Feature',
+        properties: {
+          segment_id: item.segment_id,
+          metric_value: item.metric_value,
+          metric: item.metric
+        },
+        geometry: geom
+      });
+
+      const coords = geom.type === 'LineString' ? geom.coordinates : (geom.coordinates ? geom.coordinates.flat(2) : []);
+      for (let i = 0; i < coords.length; i += 2) {
+        const lon = coords[i];
+        const lat = coords[i + 1];
+        if (typeof lon === 'number' && typeof lat === 'number' && !isNaN(lon) && !isNaN(lat)) {
+          if (lon < minLon) minLon = lon;
+          if (lon > maxLon) maxLon = lon;
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+        }
+      }
+    } catch {
+      // Ignore unparseable geometry
+    }
+  }
+
+  if (features.length > 0) {
+    const geojson: any = {
+      type: 'FeatureCollection',
+      features
+    };
+
+    const sourceId = 'ai-highlight-results-source';
+    const layerId = 'ai-highlight-results-layer';
+
+    map.addSource(sourceId, {
+      type: 'geojson',
+      data: geojson
+    });
+
+    map.addLayer({
+      id: layerId,
+      type: 'line',
+      source: sourceId,
+      layout: {
+        'line-cap': 'round',
+        'line-join': 'round',
+        visibility: 'visible'
+      },
+      paint: {
+        'line-color': '#ff0055',
+        'line-width': 6.0,
+        'line-opacity': 0.95
+      }
+    });
+
+    // Auto fit camera bounds to the AI query result set
+    if (minLon <= maxLon && minLat <= maxLat) {
+      if (minLon === maxLon && minLat === maxLat) {
+        map.flyTo({ center: [minLon, minLat], zoom: 15, duration: 1500 });
+      } else {
+        map.fitBounds(
+          [[minLon, minLat], [maxLon, maxLat]],
+          { padding: 80, maxZoom: 16, duration: 1500 }
+        );
+      }
+    }
+  }
+}
+
+export function highlightSegmentsOnMap(
+  map: maplibregl.Map,
+  segmentIds: (number | string)[],
+  layerType: '500m' | '10km' = '500m'
+): void {
+  if (!map) return;
+
+  const sourceId = layerType === '10km' ? 'segments-10km-source' : 'segments-500m-source';
+  const sourceLayer = 'segments';
+
+  segmentIds.forEach((id) => {
+    try {
+      map.setFeatureState(
+        { source: sourceId, sourceLayer, id },
+        { highlighted: true }
+      );
+    } catch {
+      // Ignore if feature not loaded in current tile
+    }
+  });
+}
+
+export function updateSpaceSyntaxStyleFromLayerConfig(
+  map: maplibregl.Map,
+  config: Partial<LayerConfig>
+): void {
+  if (!map) return;
+
+  const layers = ['segments-500m-layer', 'segments-10km-layer'];
+
+  layers.forEach((layerId) => {
+    if (!map.getLayer(layerId)) return;
+
+    if (config.visible !== undefined) {
+      map.setLayoutProperty(layerId, 'visibility', config.visible ? 'visible' : 'none');
+    }
+
+    if (config.opacity !== undefined) {
+      map.setPaintProperty(layerId, 'line-opacity', config.opacity);
+    }
+
+    if (config.colorField || config.colorPalette || config.colorScale) {
+      const ramp = buildColorRampExpression(
+        config.colorField || 'choice',
+        config.colorPalette || 'space-syntax',
+        config.colorScale || 'quantile'
+      );
+      map.setPaintProperty(layerId, 'line-color', [
+        'case',
+        ['boolean', ['feature-state', 'highlighted'], false],
+        '#ff0055',
+        ramp as any
+      ]);
+    }
+  });
+}
+
+export function unloadSpaceSyntaxPMTilesLayer(map: maplibregl.Map): void {
+  if (!map) return;
+
+  const layers = ['segments-500m-layer', 'segments-10km-layer'];
+  const sources = ['segments-500m-source', 'segments-10km-source'];
+
+  layers.forEach(l => {
+    if (map.getLayer(l)) map.removeLayer(l);
+  });
+
+  sources.forEach(s => {
+    if (map.getSource(s)) map.removeSource(s);
+  });
 }

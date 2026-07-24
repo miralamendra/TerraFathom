@@ -120,7 +120,7 @@ export function MapContainer() {
       zoom: zoom,
       pitch: pitch,
       bearing: bearing,
-      interactive: false,
+      interactive: true,
       attributionControl: false,
       pixelRatio: Math.max(2, window.devicePixelRatio || 1),
     });
@@ -129,6 +129,8 @@ export function MapContainer() {
     setMapInstance(map);
 
     // Feature click & hover listeners for MapLibre vector road layers
+    const targetLayers = ['segments-500m-layer', 'segments-10km-layer', 'space-syntax-pmtiles-layer'];
+
     const onLayerClick = (e: maplibregl.MapMouseEvent & { features?: maplibregl.MapGeoJSONFeature[] }) => {
       if (e.features && e.features.length > 0) {
         const feat = e.features[0];
@@ -136,8 +138,8 @@ export function MapContainer() {
         const rowId = typeof props.__id === 'number' ? props.__id : (props.segment_id ?? props.ID ?? props.id);
         if (rowId !== undefined) {
           useUIStore.setState({ selectedRowIndex: Number(rowId), bottomDrawerOpen: true });
-          const metricVal = props.choice_500m || props.choice_10k || props.choice || props.BtA500 || 0;
-          toast.success(`Selected Road Segment #${rowId} (Choice: ${Number(metricVal).toFixed(2)})`);
+          const metricVal = props.choice_500m || props.choice_10k || props.choice || props.integration || props.BtA500 || 0;
+          toast.success(`Selected Road Segment #${rowId} (Metric: ${Number(metricVal).toFixed(2)})`);
         }
       }
     };
@@ -149,14 +151,40 @@ export function MapContainer() {
       if (containerRef.current) containerRef.current.style.cursor = '';
     };
 
-    map.on('click', 'space-syntax-pmtiles-layer', onLayerClick);
-    map.on('mouseenter', 'space-syntax-pmtiles-layer', onMouseEnter);
-    map.on('mouseleave', 'space-syntax-pmtiles-layer', onMouseLeave);
+    const attachListeners = () => {
+      targetLayers.forEach(lId => {
+        if (map.getLayer(lId)) {
+          map.off('click', lId, onLayerClick);
+          map.off('mouseenter', lId, onMouseEnter);
+          map.off('mouseleave', lId, onMouseLeave);
+
+          map.on('click', lId, onLayerClick);
+          map.on('mouseenter', lId, onMouseEnter);
+          map.on('mouseleave', lId, onMouseLeave);
+        }
+      });
+    };
+
+    if (map.isStyleLoaded()) {
+      attachListeners();
+    }
+    map.on('styledata', attachListeners);
+    map.on('idle', attachListeners);
 
     return () => {
-      map.off('click', 'space-syntax-pmtiles-layer', onLayerClick);
-      map.off('mouseenter', 'space-syntax-pmtiles-layer', onMouseEnter);
-      map.off('mouseleave', 'space-syntax-pmtiles-layer', onMouseLeave);
+      map.off('styledata', attachListeners);
+      map.off('idle', attachListeners);
+      targetLayers.forEach(lId => {
+        try {
+          if (map.getLayer(lId)) {
+            map.off('click', lId, onLayerClick);
+            map.off('mouseenter', lId, onMouseEnter);
+            map.off('mouseleave', lId, onMouseLeave);
+          }
+        } catch {
+          // Cleanup
+        }
+      });
       setMapInstance(null);
       map.remove();
       mapRef.current = null;

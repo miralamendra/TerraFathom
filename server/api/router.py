@@ -45,6 +45,9 @@ from .schemas import (
     EarthEngineResponse,
     EarthEngineMapRequest,
     EarthEngineMapResponse,
+    SegmentQueryRequest,
+    SegmentQueryResponse,
+    SegmentQueryResultItem,
 )
 
 router = APIRouter(prefix="/api/v1/urban-engine", tags=["urban-engine"])
@@ -576,5 +579,41 @@ async def get_job_distribution(request: Request, job_id: str):
     g = _load_job_graph_or_404(request, job_id)
     analyzer = DistributionAnalyzer()
     return analyzer.timed(g)
+
+
+# ── Space Syntax Parquet Segment Query ─────────────────────────────────────────
+
+
+@router.post("/segments/query", response_model=SegmentQueryResponse)
+async def query_segments(body: SegmentQueryRequest) -> SegmentQueryResponse:
+    """Execute analytical queries over GeoParquet Space Syntax datasets using DuckDB."""
+    from services.segment_query import get_segment_query_service
+    try:
+        service = get_segment_query_service()
+        results = service.get_top_segments(
+            metric=body.metric,
+            layer=body.layer,
+            n=body.n,
+            order=body.order,
+        )
+        return SegmentQueryResponse(
+            success=True,
+            layer=body.layer,
+            metric=body.metric,
+            results=[
+                SegmentQueryResultItem(
+                    segment_id=r["segment_id"],
+                    metric=r["metric"],
+                    metric_value=r["metric_value"],
+                    geometry=r.get("geometry"),
+                )
+                for r in results
+            ],
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Segment query failed: {str(e)}")
+
 
 

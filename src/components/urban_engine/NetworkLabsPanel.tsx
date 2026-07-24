@@ -184,7 +184,7 @@ export function NetworkLabsPanel() {
       } else {
         toast.error('Failed to start network build', { id: toastId });
       }
-    } catch (e) {
+    } catch (_e) {
       toast.error('Failed to start network build', { id: toastId });
     }
   };
@@ -370,7 +370,7 @@ export function NetworkLabsPanel() {
         }
       }
       toast.success('Centrality calculated successfully!', { id: toastId });
-    } catch (e) {
+    } catch (_e) {
       toast.error('Failed to compute centrality metrics', { id: toastId });
     } finally {
       setCalculating(false);
@@ -418,7 +418,7 @@ export function NetworkLabsPanel() {
         }
       }
       toast.success('Community detection complete!', { id: toastId });
-    } catch (e) {
+    } catch (_e) {
       toast.error('Failed to run community detection', { id: toastId });
     } finally {
       setCalculating(false);
@@ -436,7 +436,7 @@ export function NetworkLabsPanel() {
       const result = await response.json();
       setDistResult(result);
       toast.success('Degree distribution computed!', { id: toastId });
-    } catch (e) {
+    } catch (_e) {
       toast.error('Failed to compute distribution', { id: toastId });
     } finally {
       setCalculating(false);

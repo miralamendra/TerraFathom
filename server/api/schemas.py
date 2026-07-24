@@ -176,3 +176,28 @@ class EarthEngineMapResponse(BaseModel):
     source: str
 
 
+# ── Segment Query Schemas ─────────────────────────────────────────────────────
+
+
+class SegmentQueryRequest(BaseModel):
+    metric: str
+    layer: str = "500m"
+    n: int = 5
+    order: str = "desc"
+
+
+class SegmentQueryResultItem(BaseModel):
+    segment_id: Any
+    metric: str
+    metric_value: float
+    geometry: str | None = None
+
+
+class SegmentQueryResponse(BaseModel):
+    success: bool
+    layer: str
+    metric: str
+    results: list[SegmentQueryResultItem]
+
+
+

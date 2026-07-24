@@ -12,7 +12,8 @@ export const Switch = forwardRef<HTMLInputElement, SwitchProps>(
       <label
         className={cn(
           'inline-flex items-center cursor-pointer select-none',
-          disabled && 'opacity-50 pointer-events-none'
+          disabled && 'opacity-50 pointer-events-none',
+          className
         )}
       >
         <span className="relative inline-block w-8 h-4">
