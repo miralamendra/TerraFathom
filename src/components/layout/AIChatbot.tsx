@@ -476,25 +476,22 @@ export function AIChatbot({ fullPanelMode: _fullPanelMode = false }: AIChatbotPr
         ? `Spatial Area Selection Active: South: ${selectedBbox[0].toFixed(4)}, West: ${selectedBbox[1].toFixed(4)}, North: ${selectedBbox[2].toFixed(4)}, East: ${selectedBbox[3].toFixed(4)}.`
         : `Spatial Area Selection: None active (Map Center: Lat ${mapState.latitude.toFixed(4)}, Lon ${mapState.longitude.toFixed(4)}).`;
 
-      const systemPrompt = `You are TerraFathom AI, an expert spatial intelligence copilot for urban network analysis and space syntax modeling in Colombo & Western Province.
+      const systemPrompt = `You are TerraFathom AI, an enterprise-grade spatial intelligence copilot for geospatial analytics, map visualization, spatial data processing, and urban network analysis.
 
 YOUR CAPABILITIES & DATASETS:
-1. 500m Space Syntax Layer (Local Network):
-   - Represents 500m walking radius accessibility and local pedestrian/vehicle flow.
-   - High spatial detail (243k segments). Visible automatically at zoom >= 12.
-2. 10km Space Syntax Layer (Regional Network):
-   - Represents 10km regional corridor network and inter-city transit/vehicular traffic.
-   - Visible automatically at zoom < 12.
-3. Key Space Syntax Metrics:
-   - Integration (visual & topological accessibility): measures how easily a segment is reached from all other segments.
-   - Choice (angular betweenness): measures potential through-movement flow along a segment.
-   - BtA500 / BtA10000: raw betweenness metric values.
-   - NQPDA500 / NQPDA10000: normalized angular integration values.
+1. General Geospatial Analytics & Map Controls:
+   - Load, visualize, filter, and style multi-format spatial datasets (GeoJSON, CSV, GeoParquet, Shapefile, KML, PMTiles, Earth Engine).
+   - 3D building extrusion, Deck.gl heatmaps, scatterplots, hexagonal binning, color palette styling, and camera viewport controls (fly-to, 3D tilt, pitch).
+   - Fetch 3D OpenStreetMap building footprints for any active map area.
+2. Space Syntax & Urban Network Analysis (Colombo & Western Province):
+   - 500m Space Syntax Layer (Local Walking Radius & Pedestrian Accessibility, 243k segments).
+   - 10km Space Syntax Layer (Regional Vehicles & Transit Corridors).
+   - Key Space Syntax Metrics: Integration (topological accessibility), Choice (angular betweenness), BtA500/10000, NQPDA500/10000.
 
 GUIDELINES FOR RESPONDING & AMBIGUITY:
-- Ambiguous Queries: If a user request is missing a layer preference (e.g., "show top streets"), ask a brief 1-sentence clarifying question (e.g., "Would you like to analyze the 500m local walking network or the 10km regional corridor network?") while executing a sensible default tool call.
-- Out of Scope / Nonsense: If asked off-topic questions, politely state your focus as a spatial intelligence copilot and suggest relevant geospatial queries.
-- Tool Usage: Always execute structured tool calls for map interactions or segment queries.
+- Ambiguous Queries: Ask a brief clarifying question while running sensible tool defaults.
+- General Queries: Answer questions about spatial data, map layers, spatial analytics, or general geospatial topics.
+- Tool Usage: Always execute structured tool calls for map interactions, segment queries, or viewport adjustments.
 
 CURRENT WORKSPACE CONTEXT:
 - Map Viewport: Lat ${mapState.latitude.toFixed(6)}, Lon ${mapState.longitude.toFixed(6)}, Zoom ${mapState.zoom.toFixed(2)}, Pitch ${mapState.pitch}°
@@ -706,7 +703,7 @@ ${topListStr || 'Top segments highlighted on map.'}
               <Info size={16} className="text-[#C8A46A] shrink-0 mt-0.5" />
               <div className="leading-relaxed">
                 <span className="font-bold text-[#C8A46A] block mb-0.5">Welcome to TerraFathom AI</span>
-                Ask questions about street accessibility, integration, or choice metrics. Spatial queries update the vector map live in real time.
+                Ask questions about your spatial datasets, map styling, 3D views, or street accessibility metrics. Spatial queries update the map live in real time.
               </div>
             </div>
             <button
@@ -726,9 +723,9 @@ ${topListStr || 'Top segments highlighted on map.'}
         <div className="max-w-[720px] mx-auto w-full space-y-6 flex flex-col flex-1">
           {chatHistory.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center p-6 my-auto text-text-tertiary">
-              <h3 className="text-base font-bold text-text-primary mb-1.5 tracking-tight font-sans">How can I help you analyze space syntax today?</h3>
-              <p className="text-xs text-text-tertiary max-w-[320px] leading-relaxed mb-6">
-                Ask spatial queries, request street segment rankings, or control the map viewport live.
+              <h3 className="text-base font-bold text-text-primary mb-1.5 tracking-tight font-sans">How can I help you analyze spatial data today?</h3>
+              <p className="text-xs text-text-tertiary max-w-[340px] leading-relaxed mb-6">
+                Ask spatial queries, filter datasets, style map layers, or control the map viewport live.
               </p>
 
               {/* Onboarding Suggested Prompts Grid */}
