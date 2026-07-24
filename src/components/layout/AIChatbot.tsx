@@ -21,7 +21,7 @@ interface AIChatbotProps {
   fullPanelMode?: boolean;
 }
 
-const MISTRAL_API_KEY = 'Cvl015afU0purMg6UPY9P7KKrHCppJnA';
+const MISTRAL_API_KEY = 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
 
 const MISTRAL_TOOLS = [
   {

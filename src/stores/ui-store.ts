@@ -67,7 +67,7 @@ const setStorageValue = <T>(key: string, value: T): void => {
 const getInitialApiKey = (): string => {
   const storedKey = getStorageValue<string>('geminiApiKey', '');
   const envApiKey = import.meta.env.VITE_GEMINI_API_KEY ?? '';
-  return storedKey || envApiKey || 'Cvl015afU0purMg6UPY9P7KKrHCppJnA';
+  return storedKey || envApiKey || 'QRmdKRoEZ3jEdxd7ANUuGtkfn88JvDjw';
 };
 
 const getWindowWidth35Percent = (): number => {
