@@ -272,72 +272,6 @@ export async function fetchAndParseOSMBuildings(
   return processed;
 }
 
-/**
- * Queries OSM Overpass API for amenities (hospitals, schools, restaurants, etc.) inside bounds
- */
-export async function fetchAndParseOSMAmenities(
-  bounds: [number, number, number, number]
-): Promise<ProcessedDataset> {
-  const quadrants = splitBoundingBox(bounds);
-  const elementsMap = new Map<number, OSMNode>();
-
-  const results = await Promise.allSettled(
-    quadrants.map(async ([s, w, n, e]) => {
-      const query = `[out:json][timeout:25];node["amenity"](${s},${w},${n},${e});out body;`;
-      const data = await queryOverpassFast(query, 7000);
-      return data.elements || [];
-    })
-  );
-
-  for (const res of results) {
-    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
-      for (const el of res.value) {
-        if (el.type === 'node' && el.id && !elementsMap.has(el.id)) {
-          elementsMap.set(el.id, el);
-        }
-      }
-    }
-  }
-
-  const elements = Array.from(elementsMap.values());
-
-  if (elements.length === 0) {
-    throw new Error('No amenity points found in this sector.');
-  }
-
-  const features = elements.map((node, idx) => ({
-    type: 'Feature' as const,
-    geometry: {
-      type: 'Point' as const,
-      coordinates: [node.lon, node.lat]
-    },
-    properties: {
-      __id: idx,
-      name: node.tags?.name || `OSM ${node.tags?.amenity || 'Amenity'} ${node.id}`,
-      amenity: node.tags?.amenity || 'amenity',
-      type: node.tags?.amenity || 'point'
-    }
-  }));
-
-  const geojson = {
-    type: 'FeatureCollection' as const,
-    features
-  };
-
-  const rawContent = JSON.stringify(geojson);
-  const datasetName = `OSM Amenities (${features.length} points)`;
-
-  const processed = processDataset(
-    datasetName,
-    rawContent,
-    'geojson',
-    '#27A644'
-  );
-
-  processed.id = `osm-amenities-${Date.now()}`;
-  return processed;
-}
-
 function getElementPoint(element: OSMElement): [number, number] | null {
   if (element.type === 'node' && typeof element.lon === 'number' && typeof element.lat === 'number') {
     return [element.lon, element.lat];
@@ -360,20 +294,32 @@ function getElementPoint(element: OSMElement): [number, number] | null {
   return null;
 }
 
-export async function fetchAndParseOSMRestaurants(
-  bounds: [number, number, number, number]
+function normalizeAmenityValue(value?: string | null): string | null {
+  if (!value) return null;
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/s$/i, '');
+}
+
+export async function fetchAndParseOSMAmenities(
+  bounds: [number, number, number, number],
+  amenity?: string | null
 ): Promise<ProcessedDataset> {
   const [south, west, north, east] = bounds;
+  const amenityValue = normalizeAmenityValue(amenity);
+  const amenitySelector = amenityValue ? `["amenity"="${amenityValue}"]` : '["amenity"]';
   const query = `
     [out:json][timeout:12];
     (
-      node["amenity"="restaurant"](${south},${west},${north},${east});
-      way["amenity"="restaurant"](${south},${west},${north},${east});
-      relation["amenity"="restaurant"](${south},${west},${north},${east});
+      node${amenitySelector}(${south},${west},${north},${east});
+      way${amenitySelector}(${south},${west},${north},${east});
+      relation${amenitySelector}(${south},${west},${north},${east});
     );
     out center tags geom;
   `;
-  const data = await queryOverpassFast(query);
+  const data = await queryOverpassFast(query, amenityValue ? 6500 : 8500);
   const seen = new Set<string>();
   const elements = (data.elements || []) as OSMElement[];
 
@@ -397,13 +343,13 @@ export async function fetchAndParseOSMRestaurants(
           __id: idx,
           osm_id: element.id,
           osm_type: element.type,
-          name: tags.name || `Restaurant ${element.id}`,
-          amenity: 'restaurant',
+          name: tags.name || `OSM ${tags.amenity || 'Amenity'} ${element.id}`,
+          amenity: tags.amenity || amenityValue || 'amenity',
           cuisine: tags.cuisine || '',
           opening_hours: tags.opening_hours || '',
           phone: tags.phone || tags['contact:phone'] || '',
           website: tags.website || tags['contact:website'] || '',
-          type: 'restaurant',
+          type: tags.amenity || amenityValue || 'amenity',
         },
       };
     })
@@ -417,18 +363,27 @@ export async function fetchAndParseOSMRestaurants(
     }));
 
   if (features.length === 0) {
-    throw new Error('No OSM restaurants found inside the selected area.');
+    throw new Error(`No OSM ${amenityValue || 'amenities'} found inside the selected area.`);
   }
 
+  const label = amenityValue
+    ? amenityValue.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase())
+    : 'Amenities';
   const processed = processDataset(
-    `OSM Restaurants (${features.length})`,
+    `OSM ${label} (${features.length})`,
     JSON.stringify({ type: 'FeatureCollection', features }),
     'geojson',
-    '#E85D3F'
+    amenityValue === 'restaurant' ? '#E85D3F' : '#27A644'
   );
 
-  processed.id = `osm-restaurants-${Date.now()}`;
+  processed.id = `osm-${amenityValue || 'amenities'}-${Date.now()}`;
   return processed;
+}
+
+export async function fetchAndParseOSMRestaurants(
+  bounds: [number, number, number, number]
+): Promise<ProcessedDataset> {
+  return fetchAndParseOSMAmenities(bounds, 'restaurant');
 }
 
 /**

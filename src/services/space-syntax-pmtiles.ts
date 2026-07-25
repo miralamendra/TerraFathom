@@ -433,9 +433,12 @@ export function loadSpaceSyntaxPMTilesLayer(
       minzoom: number,
       maxzoom: number,
     ) => {
+      const staleCasingLayerId = `${layerId}-casing`;
+      if (map.getLayer(staleCasingLayerId)) {
+        map.removeLayer(staleCasingLayerId);
+      }
       if (map.getLayer(layerId)) return;
 
-      const casingLayerId = `${layerId}-casing`;
       const highlightedExpr: any = ['boolean', ['feature-state', 'highlighted'], false];
       const selectedExpr: any = ['boolean', ['feature-state', 'selected'], false];
       const sortField = normalizeMetricKey(colorField, scale);
@@ -446,33 +449,6 @@ export function loadSpaceSyntaxPMTilesLayer(
         ['get', 'choice'],
         0,
       ];
-
-      if (!map.getLayer(casingLayerId)) {
-        const casingLayer: maplibregl.LayerSpecification = {
-          id: casingLayerId,
-          type: 'line',
-          source: sourceId,
-          minzoom,
-          maxzoom,
-          layout: {
-            'line-cap': 'round',
-            'line-join': 'round',
-            visibility: 'visible',
-            'line-sort-key': lineSortKey,
-          },
-          paint: {
-            'line-width': 0,
-            'line-color': '#06080d',
-            'line-opacity': 0,
-          },
-        };
-
-        if (sourceLayer) {
-          (casingLayer as any)['source-layer'] = sourceLayer;
-        }
-
-        map.addLayer(casingLayer);
-      }
 
       const layer: maplibregl.LayerSpecification = {
         id: layerId,
@@ -578,8 +554,7 @@ export function loadSpaceSyntaxPMTilesLayer(
 }
 
 function getLayerIdsForScale(scale: SpaceSyntaxScale): string[] {
-  const main = scale === '10km' ? 'segments-10km-layer' : 'segments-500m-layer';
-  return [`${main}-casing`, main];
+  return [scale === '10km' ? 'segments-10km-layer' : 'segments-500m-layer'];
 }
 
 function getFeatureStateTarget(scale: SpaceSyntaxScale, id: number | string): any {
@@ -830,19 +805,16 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
 
     const layerScale: SpaceSyntaxScale = layerId.includes('10km') ? '10km' : '500m';
     const casingLayerId = `${layerId}-casing`;
+    if (map.getLayer(casingLayerId)) {
+      map.removeLayer(casingLayerId);
+    }
 
     if (config.visible !== undefined) {
       map.setLayoutProperty(layerId, 'visibility', config.visible ? 'visible' : 'none');
-      if (map.getLayer(casingLayerId)) {
-        map.setLayoutProperty(casingLayerId, 'visibility', config.visible ? 'visible' : 'none');
-      }
     }
 
     if (config.opacity !== undefined) {
       map.setPaintProperty(layerId, 'line-opacity', buildOpacityExpression(layerScale, config.opacity) as any);
-      if (map.getLayer(casingLayerId)) {
-        map.setPaintProperty(casingLayerId, 'line-opacity', 0);
-      }
     }
 
     if (config.strokeWidth !== undefined) {
@@ -851,9 +823,6 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
         'line-width',
         buildLineWidthExpression(layerScale, config.strokeWidth, layerScale === '10km' ? 4.8 : 5.6) as any
       );
-      if (map.getLayer(casingLayerId)) {
-        map.setPaintProperty(casingLayerId, 'line-width', 0);
-      }
     }
 
     if (config.colorField || config.colorPalette || config.colorScale) {

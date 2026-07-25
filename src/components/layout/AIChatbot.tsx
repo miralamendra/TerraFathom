@@ -9,7 +9,6 @@ import { useLayerStore } from '@/stores/layer-store';
 import {
   fetchAndParseOSMAmenities,
   fetchAndParseOSMBuildings,
-  fetchAndParseOSMRestaurants,
   fetchAndParseOSMRoads
 } from '@/core/data/parsers/osm-parser';
 import { toast } from 'sonner';
@@ -651,6 +650,63 @@ const inferKnownDestination = (query: string): { name: string; coords: [number, 
   return null;
 };
 
+const AMENITY_ALIASES: Array<[RegExp, string]> = [
+  [/\b(restaurants?|restuarants?|restuarents?|resturants?|eateries)\b/i, 'restaurant'],
+  [/\b(cafes?|coffee shops?)\b/i, 'cafe'],
+  [/\b(banks?)\b/i, 'bank'],
+  [/\b(atms?)\b/i, 'atm'],
+  [/\b(pharmac(?:y|ies)|drug stores?)\b/i, 'pharmacy'],
+  [/\b(hospitals?)\b/i, 'hospital'],
+  [/\b(clinics?)\b/i, 'clinic'],
+  [/\b(schools?)\b/i, 'school'],
+  [/\b(universit(?:y|ies))\b/i, 'university'],
+  [/\b(kindergartens?)\b/i, 'kindergarten'],
+  [/\b(fuel|gas stations?|petrol stations?)\b/i, 'fuel'],
+  [/\b(parking)\b/i, 'parking'],
+  [/\b(police stations?|police)\b/i, 'police'],
+  [/\b(fire stations?)\b/i, 'fire_station'],
+  [/\b(toilets?|washrooms?|restrooms?)\b/i, 'toilets'],
+  [/\b(libraries?)\b/i, 'library'],
+  [/\b(cinemas?|movie theatres?|movie theaters?)\b/i, 'cinema'],
+  [/\b(bars?|pubs?)\b/i, 'bar'],
+  [/\b(fast food|fast-food)\b/i, 'fast_food'],
+  [/\b(food courts?)\b/i, 'food_court'],
+  [/\b(places? of worship|temples?|churches?|mosques?)\b/i, 'place_of_worship'],
+];
+
+const inferAmenityRequest = (query: string): { amenity: string | null; label: string } | null => {
+  if (/\b(amenit(?:y|ies)|facilit(?:y|ies)|pois?|points of interest)\b/i.test(query)) {
+    return { amenity: null, label: 'Amenities' };
+  }
+
+  for (const [pattern, amenity] of AMENITY_ALIASES) {
+    if (pattern.test(query)) {
+      const label = amenity.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+      return { amenity, label };
+    }
+  }
+
+  const allMatch = query.match(/\b(?:all|list|show|load|get|give me|find)\s+(?:the\s+)?([a-z][a-z_\-\s]{2,32}?)(?:\s+in|\s+inside|\s+within|\s+near|\s+around|\s+from|\s*$)/i);
+  if (!allMatch?.[1] || !/\b(area|rectangle|box|map|near|inside|within|all|list|show|load|get|find|give me)\b/i.test(query)) {
+    return null;
+  }
+
+  const raw = allMatch[1]
+    .replace(/\b(osm|all|nearby|closest|nearest|this|selected|current)\b/gi, '')
+    .trim()
+    .toLowerCase();
+  if (!raw || raw.length < 3 || /\b(layer|road|roads|route|building|buildings|syntax|segments?)\b/i.test(raw)) {
+    return null;
+  }
+
+  const amenity = raw
+    .replace(/\s+/g, '_')
+    .replace(/ies$/i, 'y')
+    .replace(/s$/i, '');
+  const label = amenity.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+  return { amenity, label };
+};
+
 const buildShortestRoadPath = (
   roads: ProcessedDataset,
   start: [number, number],
@@ -925,54 +981,43 @@ const runLocalSpatialCommand = async (
     }
   }
 
-  if (/\b(restaurants?|restuarants?|restuarents?|resturants?|eateries|food places?)\b/.test(lowerQ)) {
+  const amenityRequest = inferAmenityRequest(query);
+  if (amenityRequest) {
     if (!hasSelectedArea && /\b(this|selected|rectangle|box|area|inside|within)\b/.test(lowerQ)) {
-      return 'I do not see an active rectangle selection. Draw the rectangle first, then I will fetch restaurants only inside that area.';
+      return `I do not see an active rectangle selection. Draw the rectangle first, then I will fetch ${amenityRequest.label.toLowerCase()} only inside that area.`;
     }
 
     try {
-      const ds = await fetchAndParseOSMRestaurants(toOsmBounds(activeBounds));
-      addDatasetWithLayer(ds, 'OSM Restaurants', {
-        radius: 6,
-        fillColor: [232, 93, 63],
+      const ds = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds), amenityRequest.amenity);
+      const isSpecific = Boolean(amenityRequest.amenity);
+      addDatasetWithLayer(ds, `OSM ${amenityRequest.label}`, {
+        radius: isSpecific ? 6 : 5,
+        fillColor: amenityRequest.amenity === 'restaurant' ? [232, 93, 63] : [39, 166, 68],
         strokeColor: [255, 255, 255],
         strokeWidth: 1,
         opacity: 0.95,
         blendMode: 'normal',
+        ...(isSpecific ? {} : {
+          colorMode: 'mapped',
+          colorField: 'amenity',
+          colorPalette: 'bold',
+          colorScale: 'ordinal',
+        }),
       });
 
       const preview = ds.records.slice(0, 20).map((record, idx) => {
-        const cuisine = record.cuisine ? ` - ${record.cuisine}` : '';
-        return `${idx + 1}. **${record.name || 'Unnamed restaurant'}**${cuisine}`;
+        const details = [
+          record.amenity,
+          record.cuisine,
+          record.opening_hours,
+        ].filter(Boolean).join(' - ');
+        return `${idx + 1}. **${record.name || 'Unnamed POI'}**${details ? ` - ${details}` : ''}`;
       }).join('\n');
 
-      return `Fetched **${ds.rowCount.toLocaleString()} restaurants** from Overpass ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'} and loaded them as a map layer.\n\n${preview}${ds.rowCount > 20 ? '\n\nShowing first 20 in chat; full list is in the data table.' : ''}`;
+      return `Fetched **${ds.rowCount.toLocaleString()} OSM ${amenityRequest.label.toLowerCase()}** from Overpass ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'} and loaded them as a map layer.\n\n${preview}${ds.rowCount > 20 ? '\n\nShowing first 20 in chat; full list is in the data table.' : ''}`;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Overpass restaurant lookup failed';
-      return `I queried Overpass for restaurants in the active area, but no restaurant layer could be loaded: ${msg}`;
-    }
-  }
-
-  if (/\b(amenity|amenities|facility|facilities|hospital|school|restaurant|clinic)\b/.test(lowerQ) &&
-      /\b(load|show|fetch|add|get|inside|selected|rectangle|box)\b/.test(lowerQ)) {
-    if (!hasSelectedArea && /\b(selected|rectangle|box|inside)\b/.test(lowerQ)) {
-      return 'I do not see an active rectangle selection. Draw the rectangle first, then I will load amenities only inside that box.';
-    }
-
-    try {
-      const ds = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds));
-      addDatasetWithLayer(ds, 'OSM Amenities', {
-        radius: 5,
-        fillColor: [39, 166, 68],
-        strokeColor: [255, 255, 255],
-        strokeWidth: 1,
-        opacity: 0.9,
-        blendMode: 'normal',
-      });
-      return `Loaded **${ds.rowCount.toLocaleString()} OSM amenities** ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'}.`;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'OSM amenities fetch failed';
-      return `I queried OSM amenities for the active area, but no layer could be loaded: ${msg}`;
+      const msg = err instanceof Error ? err.message : 'Overpass amenity lookup failed';
+      return `I queried Overpass for ${amenityRequest.label.toLowerCase()} in the active area, but no layer could be loaded: ${msg}`;
     }
   }
 
