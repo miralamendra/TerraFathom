@@ -194,6 +194,87 @@ const cleanMessageText = (text: string) => {
     .trim();
 };
 
+const querySpaceSyntaxSegmentsClientSide = async (
+  metric: string,
+  layer: '500m' | '10km' = '500m',
+  n = 5,
+  order: 'asc' | 'desc' = 'desc',
+  bbox?: { west: number; south: number; east: number; north: number }
+): Promise<any[]> => {
+  const targetDatasetId = layer === '10km' ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m';
+  let dataset = useDataStore.getState().datasets[targetDatasetId];
+
+  if (!dataset || !dataset.records || dataset.records.length === 0) {
+    try {
+      const sampleModule = await import('@/core/data/sample-data');
+      await sampleModule.loadSampleDataset(targetDatasetId);
+      dataset = useDataStore.getState().datasets[targetDatasetId];
+    } catch {
+      // ignore load error
+    }
+  }
+
+  if (!dataset || !dataset.records || dataset.records.length === 0) {
+    const fallback = Object.values(useDataStore.getState().datasets).find(
+      (d) => d.id.includes('space-syntax') || d.name.toLowerCase().includes('space syntax')
+    );
+    if (fallback) dataset = fallback;
+  }
+
+  if (!dataset || !dataset.records || dataset.records.length === 0) {
+    return [];
+  }
+
+  let records = dataset.records;
+
+  if (bbox) {
+    records = records.filter((r) => {
+      const geom = r.geometry as any;
+      if (!geom || !geom.coordinates) return true;
+      let coords: [number, number][] = [];
+      if (geom.type === 'LineString') coords = geom.coordinates;
+      else if (geom.type === 'MultiLineString') coords = geom.coordinates.flat(1);
+      
+      if (coords.length === 0) return true;
+      return coords.some(([lng, lat]) => lng >= bbox.west && lng <= bbox.east && lat >= bbox.south && lat <= bbox.north);
+    });
+  }
+
+  const metricLower = metric.toLowerCase();
+  const isChoiceMetric = metricLower.includes('choice') || metricLower.includes('bta') || metricLower.includes('betweenness');
+
+  const getMetricVal = (r: Record<string, any>): number => {
+    if (isChoiceMetric) {
+      const val = Number(
+        r.choice_500m_norm ?? r.choice_10k_norm ?? r.BtA500 ?? r.BtA10000 ?? r.choice ?? r.BtA500_norm ?? r.BtA10000_norm ?? 0
+      );
+      return isNaN(val) ? 0 : val;
+    }
+    const val = Number(
+      r.integration_norm ?? r.integration_500m ?? r.integration_10k ?? r.integration ?? r.NQPDA500 ?? r.NQPDA10000 ?? r.NQPDA500_norm ?? 0
+    );
+    return isNaN(val) ? 0 : val;
+  };
+
+  const sorted = [...records].sort((a, b) => {
+    const valA = getMetricVal(a);
+    const valB = getMetricVal(b);
+    return order === 'asc' ? valA - valB : valB - valA;
+  });
+
+  return sorted.slice(0, n).map((r) => {
+    const segment_id = r.segment_id ?? r.ID ?? r.__id ?? r.id;
+    const metric_value = getMetricVal(r);
+    return {
+      segment_id,
+      metric,
+      metric_value,
+      geometry: r.geometry ? JSON.stringify(r.geometry) : null,
+      properties: r,
+    };
+  });
+};
+
 const executeToolCall = async (
   toolName: string,
   args: Record<string, any>,
@@ -204,56 +285,68 @@ const executeToolCall = async (
 
   switch (toolName) {
     case 'get_top_segments': {
+      const [west, south, east, north] = activeBounds;
+      const targetMetric = args.metric || 'integration';
+      const targetLayer = (args.layer || '500m') as '500m' | '10km';
+      const targetN = args.n || 5;
+      const targetOrder = (args.order || 'desc') as 'asc' | 'desc';
+      const bbox = hasSelectedArea ? { west, south, east, north } : undefined;
+
+      let results: any[] = [];
+
       try {
-        const [west, south, east, north] = activeBounds;
         const queryRes = await fetch('/api/v1/urban-engine/segments/query', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            metric: args.metric || 'integration',
-            layer: args.layer || '500m',
-            n: args.n || 5,
-            order: args.order || 'desc',
-            ...(hasSelectedArea ? { bbox: { west, south, east, north } } : {})
+            metric: targetMetric,
+            layer: targetLayer,
+            n: targetN,
+            order: targetOrder,
+            ...(hasSelectedArea ? { bbox } : {})
           })
         });
 
-        if (!queryRes.ok) {
-          const errData = await queryRes.json().catch(() => ({}));
-          const errMsg = errData.detail || `Server error ${queryRes.status}`;
-          toast.error(`Segment Query Failed: ${errMsg}`);
-          return { success: false, error: errMsg };
+        if (queryRes.ok) {
+          const queryData = await queryRes.json();
+          results = queryData.results || [];
         }
-
-        const queryData = await queryRes.json();
-        const results = queryData.results || [];
-
-        if (results.length === 0) {
-          toast.warning(`No segments matched metric '${args.metric}' in layer '${args.layer || '500m'}'.`);
-          return { success: true, data: { message: 'No matching segments found.', results: [] } };
-        }
-
-        const applyHighlight = () => {
-          const currentMap = getMapInstance();
-          if (currentMap) {
-            renderAIHighlightResults(currentMap, results, args.layer || '500m');
-          }
-        };
-
-        if (map) {
-          applyHighlight();
-        } else {
-          pendingToolActions.push(applyHighlight);
-          toast.info('Map initializing... queued highlight visualization');
-        }
-
-        toast.success(`Highlighted top ${results.length} segments for ${args.metric}`);
-        return { success: true, data: results };
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Network failure during segment query';
-        toast.error(`Tool execution failed: ${errMsg}`);
-        return { success: false, error: errMsg };
+      } catch {
+        // Remote API unreachable, fallback to client-side query below
       }
+
+      // If remote query failed or returned 0 results, execute client-side fallback
+      if (results.length === 0) {
+        results = await querySpaceSyntaxSegmentsClientSide(
+          targetMetric,
+          targetLayer,
+          targetN,
+          targetOrder,
+          bbox
+        );
+      }
+
+      if (results.length === 0) {
+        toast.warning(`No segments matched metric '${targetMetric}' in layer '${targetLayer}'.`);
+        return { success: true, data: { message: 'No matching segments found.', results: [] } };
+      }
+
+      const applyHighlight = () => {
+        const currentMap = getMapInstance();
+        if (currentMap) {
+          renderAIHighlightResults(currentMap, results, targetLayer);
+        }
+      };
+
+      if (map) {
+        applyHighlight();
+      } else {
+        pendingToolActions.push(applyHighlight);
+        toast.info('Map initializing... queued highlight visualization');
+      }
+
+      toast.success(`Highlighted top ${results.length} segments for ${targetMetric}`);
+      return { success: true, data: results };
     }
 
     case 'flyToLocation': {
