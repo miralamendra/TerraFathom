@@ -9,6 +9,7 @@ import { useLayerStore } from '@/stores/layer-store';
 import {
   fetchAndParseOSMAmenities,
   fetchAndParseOSMBuildings,
+  fetchAndParseOSMRestaurants,
   fetchAndParseOSMRoads
 } from '@/core/data/parsers/osm-parser';
 import { toast } from 'sonner';
@@ -921,6 +922,34 @@ const runLocalSpatialCommand = async (
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'OSM amenity lookup failed';
       return `I used the active rectangle for the hospital lookup, but OSM did not return usable hospital data: ${msg}`;
+    }
+  }
+
+  if (/\b(restaurants?|restuarants?|restuarents?|resturants?|eateries|food places?)\b/.test(lowerQ)) {
+    if (!hasSelectedArea && /\b(this|selected|rectangle|box|area|inside|within)\b/.test(lowerQ)) {
+      return 'I do not see an active rectangle selection. Draw the rectangle first, then I will fetch restaurants only inside that area.';
+    }
+
+    try {
+      const ds = await fetchAndParseOSMRestaurants(toOsmBounds(activeBounds));
+      addDatasetWithLayer(ds, 'OSM Restaurants', {
+        radius: 6,
+        fillColor: [232, 93, 63],
+        strokeColor: [255, 255, 255],
+        strokeWidth: 1,
+        opacity: 0.95,
+        blendMode: 'normal',
+      });
+
+      const preview = ds.records.slice(0, 20).map((record, idx) => {
+        const cuisine = record.cuisine ? ` - ${record.cuisine}` : '';
+        return `${idx + 1}. **${record.name || 'Unnamed restaurant'}**${cuisine}`;
+      }).join('\n');
+
+      return `Fetched **${ds.rowCount.toLocaleString()} restaurants** from Overpass ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'} and loaded them as a map layer.\n\n${preview}${ds.rowCount > 20 ? '\n\nShowing first 20 in chat; full list is in the data table.' : ''}`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Overpass restaurant lookup failed';
+      return `I queried Overpass for restaurants in the active area, but no restaurant layer could be loaded: ${msg}`;
     }
   }
 

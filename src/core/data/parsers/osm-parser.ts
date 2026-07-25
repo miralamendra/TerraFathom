@@ -26,6 +26,13 @@ interface OSMNode {
   };
 }
 
+type OSMElement = OSMNode | OSMWay | {
+  id: number;
+  type: 'relation';
+  tags?: Record<string, any>;
+  center?: { lat: number; lon: number };
+};
+
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
@@ -67,7 +74,7 @@ async function fetchBackendOSMBuildings(
 
   if (!response.ok) {
     const { message, isStructuredApiError } = await readApiError(response);
-    if ((response.status === 400 || response.status === 404) && isStructuredApiError) {
+    if (response.status === 404 && isStructuredApiError) {
       throw new Error(message);
     }
     return null;
@@ -118,6 +125,32 @@ async function queryOverpassMirror(query: string): Promise<any> {
   throw lastError || new Error('All Overpass API mirrors failed to respond.');
 }
 
+async function queryOverpassFast(query: string, timeoutMs = 6500): Promise<any> {
+  const attempts = OVERPASS_ENDPOINTS.map(async (endpoint) => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `${endpoint}?data=${encodeURIComponent(query)}`;
+      const response = await fetch(url, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        throw new Error(`${endpoint} returned ${response.status}`);
+      }
+      return await response.json();
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
+  try {
+    return await Promise.any(attempts);
+  } catch {
+    return queryOverpassMirror(query);
+  }
+}
+
 /**
  * Helper to split large bounding boxes into a 2x2 grid of sub-quadrants
  */
@@ -158,7 +191,7 @@ export async function fetchAndParseOSMBuildings(
   const results = await Promise.allSettled(
     quadrants.map(async ([s, w, n, e]) => {
       const query = `[out:json][timeout:25];way["building"](${s},${w},${n},${e});out geom;`;
-      const data = await queryOverpassMirror(query);
+      const data = await queryOverpassFast(query, 8500);
       return data.elements || [];
     })
   );
@@ -251,7 +284,7 @@ export async function fetchAndParseOSMAmenities(
   const results = await Promise.allSettled(
     quadrants.map(async ([s, w, n, e]) => {
       const query = `[out:json][timeout:25];node["amenity"](${s},${w},${n},${e});out body;`;
-      const data = await queryOverpassMirror(query);
+      const data = await queryOverpassFast(query, 7000);
       return data.elements || [];
     })
   );
@@ -302,6 +335,99 @@ export async function fetchAndParseOSMAmenities(
   );
 
   processed.id = `osm-amenities-${Date.now()}`;
+  return processed;
+}
+
+function getElementPoint(element: OSMElement): [number, number] | null {
+  if (element.type === 'node' && typeof element.lon === 'number' && typeof element.lat === 'number') {
+    return [element.lon, element.lat];
+  }
+
+  const center = (element as any).center;
+  if (center && typeof center.lon === 'number' && typeof center.lat === 'number') {
+    return [center.lon, center.lat];
+  }
+
+  const geometry = (element as OSMWay).geometry || [];
+  if (geometry.length > 0) {
+    const totals = geometry.reduce(
+      (acc, point) => [acc[0] + point.lon, acc[1] + point.lat],
+      [0, 0]
+    );
+    return [totals[0] / geometry.length, totals[1] / geometry.length];
+  }
+
+  return null;
+}
+
+export async function fetchAndParseOSMRestaurants(
+  bounds: [number, number, number, number]
+): Promise<ProcessedDataset> {
+  const [south, west, north, east] = bounds;
+  const query = `
+    [out:json][timeout:12];
+    (
+      node["amenity"="restaurant"](${south},${west},${north},${east});
+      way["amenity"="restaurant"](${south},${west},${north},${east});
+      relation["amenity"="restaurant"](${south},${west},${north},${east});
+    );
+    out center tags geom;
+  `;
+  const data = await queryOverpassFast(query);
+  const seen = new Set<string>();
+  const elements = (data.elements || []) as OSMElement[];
+
+  const features = elements
+    .map((element, idx) => {
+      const key = `${element.type}-${element.id}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+
+      const coords = getElementPoint(element);
+      if (!coords) return null;
+
+      const tags = element.tags || {};
+      return {
+        type: 'Feature' as const,
+        geometry: {
+          type: 'Point' as const,
+          coordinates: coords,
+        },
+        properties: {
+          __id: idx,
+          osm_id: element.id,
+          osm_type: element.type,
+          name: tags.name || `Restaurant ${element.id}`,
+          amenity: 'restaurant',
+          cuisine: tags.cuisine || '',
+          opening_hours: tags.opening_hours || '',
+          phone: tags.phone || tags['contact:phone'] || '',
+          website: tags.website || tags['contact:website'] || '',
+          type: 'restaurant',
+        },
+      };
+    })
+    .filter((feature): feature is NonNullable<typeof feature> => Boolean(feature))
+    .map((feature, idx) => ({
+      ...feature,
+      properties: {
+        ...feature.properties,
+        __id: idx,
+      },
+    }));
+
+  if (features.length === 0) {
+    throw new Error('No OSM restaurants found inside the selected area.');
+  }
+
+  const processed = processDataset(
+    `OSM Restaurants (${features.length})`,
+    JSON.stringify({ type: 'FeatureCollection', features }),
+    'geojson',
+    '#E85D3F'
+  );
+
+  processed.id = `osm-restaurants-${Date.now()}`;
   return processed;
 }
 
