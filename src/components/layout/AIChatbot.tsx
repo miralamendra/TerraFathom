@@ -1821,7 +1821,7 @@ ${topListStr || 'Top segments highlighted on map.'}
   const onboardingPrompts = [
     { label: "Load 500m Syntax", query: "Load 500m space syntax layer" },
     { label: "Load 10km Syntax", query: "Load 10km space syntax layer" },
-    { label: "Style By Choice", query: "Style space syntax by choice with quantile scale" },
+    { label: "Load Amenities", query: "Load amenities inside the selected area" },
     { label: "Load Buildings", query: "Load OSM buildings for selected area" }
   ];
 
