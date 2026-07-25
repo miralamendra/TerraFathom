@@ -753,6 +753,57 @@ const buildShortestRoadPath = (
   };
 };
 
+const fetchFastRoute = async (
+  start: [number, number],
+  end: [number, number]
+): Promise<{ coordinates: [number, number][]; distanceKm: number; durationMin: number; profile: string }> => {
+  const profiles = ['foot', 'driving'];
+  let lastError = 'Directions service did not return a route';
+
+  for (const profile of profiles) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+
+    try {
+      const url = `https://router.project-osrm.org/route/v1/${profile}/${start[0]},${start[1]};${end[0]},${end[1]}?overview=full&geometries=geojson&alternatives=false&steps=false`;
+      const response = await fetch(url, {
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+
+      if (!response.ok) {
+        lastError = `${profile} routing returned HTTP ${response.status}`;
+        continue;
+      }
+
+      const data = await response.json();
+      const route = data?.routes?.[0];
+      const coordinates = route?.geometry?.coordinates;
+      if (!Array.isArray(coordinates) || coordinates.length < 2) {
+        lastError = `${profile} routing returned an empty path`;
+        continue;
+      }
+
+      return {
+        coordinates,
+        distanceKm: Number(route.distance || 0) / 1000,
+        durationMin: Number(route.duration || 0) / 60,
+        profile,
+      };
+    } catch (err) {
+      lastError = err instanceof Error && err.name === 'AbortError'
+        ? `${profile} routing timed out`
+        : err instanceof Error
+          ? err.message
+          : `${profile} routing failed`;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
+  throw new Error(lastError);
+};
+
 const runLocalSpatialCommand = async (
   promptText: string,
   activeBounds: [number, number, number, number],
@@ -777,8 +828,23 @@ const runLocalSpatialCommand = async (
     }
 
     const start = getBoundsCenter(activeBounds);
-    const routeBounds = expandBoundsForRoute(start, destination.coords);
 
+    try {
+      const fastRoute = await fetchFastRoute(start, destination.coords);
+      addRouteLine(fastRoute.coordinates, `Shortest Route to ${destination.name}`);
+      useMapStore.getState().animateViewport({
+        latitude: (start[1] + destination.coords[1]) / 2,
+        longitude: (start[0] + destination.coords[0]) / 2,
+        zoom: 14,
+        pitch: 0,
+      }, 1200);
+
+      return `I used the active rectangle center as the start point and found a fast ${fastRoute.profile} route to **${destination.name}**. The route is about **${fastRoute.distanceKm.toFixed(2)} km** and **${Math.max(1, Math.round(fastRoute.durationMin))} min**, and it is drawn on the map.`;
+    } catch {
+      // Fall back to a local road graph only when the fast directions service is unavailable.
+    }
+
+    const routeBounds = expandBoundsForRoute(start, destination.coords, 0.003);
     try {
       const roads = await fetchAndParseOSMRoads(toOsmBounds(routeBounds));
       const path = buildShortestRoadPath(roads, start, destination.coords);
@@ -792,7 +858,7 @@ const runLocalSpatialCommand = async (
           pitch: 0,
         }, 1200);
 
-        return `I used the active rectangle center as the start point and calculated a local OSM road-network route to **${destination.name}**. The route is about **${path.distanceKm.toFixed(2)} km** and is drawn on the map.`;
+        return `The fast directions service was unavailable, so I used a local OSM road graph from the route area. The route to **${destination.name}** is about **${path.distanceKm.toFixed(2)} km** and is drawn on the map.`;
       }
 
       addRoutePreview(start, destination.coords, `Direct Route Preview to ${destination.name}`);

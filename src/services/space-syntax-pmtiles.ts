@@ -311,19 +311,6 @@ function toHexColor([r, g, b]: [number, number, number]): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-function buildZoomExpression(
-  stops: Array<[number, number]>,
-  multiplier: number,
-  minValue = 0
-) {
-  return [
-    'interpolate',
-    ['linear'],
-    ['zoom'],
-    ...stops.flatMap(([zoom, value]) => [zoom, Math.max(minValue, value * multiplier)]),
-  ];
-}
-
 function buildLineWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number, highlightedWidth: number) {
   const highlightedExpr: any = ['boolean', ['feature-state', 'highlighted'], false];
   const selectedExpr: any = ['boolean', ['feature-state', 'selected'], false];
@@ -337,14 +324,6 @@ function buildLineWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number, 
       ['case', selectedExpr, highlightedWidth * 1.08, highlightedExpr, highlightedWidth, Math.max(0.08, width * strokeWidth)],
     ]),
   ];
-}
-
-function buildCasingWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number) {
-  return buildZoomExpression(
-    LINE_WIDTH_STOPS[scale].map(([zoom, width]) => [zoom, width + 0.55]),
-    strokeWidth,
-    0.25
-  );
 }
 
 function buildOpacityExpression(scale: SpaceSyntaxScale, opacity: number) {
@@ -445,7 +424,6 @@ export function loadSpaceSyntaxPMTilesLayer(
     const strokeWidth = configOverrides?.strokeWidth ?? 1.0;
     const opacity = configOverrides?.opacity ?? 1.0;
     const lineWidthExpression = buildLineWidthExpression(scale, strokeWidth, scale === '10km' ? 4.8 : 5.6);
-    const casingWidthExpression = buildCasingWidthExpression(scale, strokeWidth);
     const opacityExpression = buildOpacityExpression(scale, opacity);
 
     const addLineLayer = (
@@ -483,9 +461,9 @@ export function loadSpaceSyntaxPMTilesLayer(
             'line-sort-key': lineSortKey,
           },
           paint: {
-            'line-width': casingWidthExpression as any,
+            'line-width': 0,
             'line-color': '#06080d',
-            'line-opacity': Math.max(0, Math.min(0.18, opacity * 0.18)),
+            'line-opacity': 0,
           },
         };
 
@@ -863,7 +841,7 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
     if (config.opacity !== undefined) {
       map.setPaintProperty(layerId, 'line-opacity', buildOpacityExpression(layerScale, config.opacity) as any);
       if (map.getLayer(casingLayerId)) {
-        map.setPaintProperty(casingLayerId, 'line-opacity', Math.max(0, Math.min(0.18, config.opacity * 0.18)));
+        map.setPaintProperty(casingLayerId, 'line-opacity', 0);
       }
     }
 
@@ -874,7 +852,7 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
         buildLineWidthExpression(layerScale, config.strokeWidth, layerScale === '10km' ? 4.8 : 5.6) as any
       );
       if (map.getLayer(casingLayerId)) {
-        map.setPaintProperty(casingLayerId, 'line-width', buildCasingWidthExpression(layerScale, config.strokeWidth) as any);
+        map.setPaintProperty(casingLayerId, 'line-width', 0);
       }
     }
 
