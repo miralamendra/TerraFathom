@@ -665,15 +665,23 @@ const inferKnownDestination = (query: string): { name: string; coords: [number, 
   return null;
 };
 
+const getBoundsAreaKm2 = (bounds: [number, number, number, number]): { areaKm2: number; widthKm: number; heightKm: number } => {
+  const [west, south, east, north] = bounds;
+  const widthKm = distanceKm([west, (south + north) / 2], [east, (south + north) / 2]);
+  const heightKm = distanceKm([(west + east) / 2, south], [(west + east) / 2, north]);
+  const areaKm2 = Math.max(0.001, widthKm * heightKm);
+  return { areaKm2, widthKm, heightKm };
+};
+
 const AMENITY_ALIASES: Array<[RegExp, string]> = [
-  [/\b(restaurants?|restuarants?|restuarents?|resturants?|eateries)\b/i, 'restaurant'],
-  [/\b(cafes?|coffee shops?)\b/i, 'cafe'],
+  [/\b(restaurants?|restuarants?|restuarents?|resturants?|restuerents?|eateries|dining)\b/i, 'restaurant'],
+  [/\b(cafes?|coffee shops?|coffe)\b/i, 'cafe'],
   [/\b(banks?)\b/i, 'bank'],
   [/\b(atms?)\b/i, 'atm'],
-  [/\b(pharmac(?:y|ies)|drug stores?)\b/i, 'pharmacy'],
-  [/\b(hospitals?)\b/i, 'hospital'],
+  [/\b(pharmac(?:y|ies)|drug stores?|pharmacies)\b/i, 'pharmacy'],
+  [/\b(hospitals?|hospitallk?|hospitall?|healthcare|medical)\b/i, 'hospital'],
   [/\b(clinics?)\b/i, 'clinic'],
-  [/\b(schools?)\b/i, 'school'],
+  [/\b(schools?|schooll?|shools?|education|colleges?)\b/i, 'school'],
   [/\b(universit(?:y|ies))\b/i, 'university'],
   [/\b(kindergartens?)\b/i, 'kindergarten'],
   [/\b(fuel|gas stations?|petrol stations?)\b/i, 'fuel'],
@@ -689,7 +697,15 @@ const AMENITY_ALIASES: Array<[RegExp, string]> = [
   [/\b(places? of worship|temples?|churches?|mosques?)\b/i, 'place_of_worship'],
 ];
 
+const isAnalyticalQuery = (query: string): boolean => {
+  return /\b(ratio|proportion|compare|comparison|versus|vs|density|densities|how many|count|details?|summary|overview|info|information|about|describe|stats|what is|tell me|explain)\b/i.test(query);
+};
+
 const inferAmenityRequest = (query: string): { amenity: string | null; label: string } | null => {
+  if (isAnalyticalQuery(query)) {
+    return null;
+  }
+
   if (/\b(amenit(?:y|ies)|facilit(?:y|ies)|pois?|points of interest)\b/i.test(query)) {
     return { amenity: null, label: 'Amenities' };
   }
@@ -710,7 +726,7 @@ const inferAmenityRequest = (query: string): { amenity: string | null; label: st
     .replace(/\b(osm|all|nearby|closest|nearest|this|selected|current)\b/gi, '')
     .trim()
     .toLowerCase();
-  if (!raw || raw.length < 3 || /\b(layer|road|roads|route|building|buildings|syntax|segments?)\b/i.test(raw)) {
+  if (!raw || raw.length < 3 || /\b(layer|road|roads|route|building|buildings|syntax|segments?|details|summary|info|density|ratio)\b/i.test(raw)) {
     return null;
   }
 
@@ -943,6 +959,132 @@ const runLocalSpatialCommand = async (
     }
   }
 
+  // 1. Spatial Area Details & Summary Handler
+  if (/\b(details?|summary|overview|info|information|about|describe|stats|loaded)\b/.test(lowerQ) &&
+      /\b(area|selected|rectangle|box|context|region|zone|loaded|this)\b/.test(lowerQ)) {
+    const datasets = useDataStore.getState().datasets;
+    const datasetList = Object.values(datasets);
+    const { areaKm2, widthKm, heightKm } = getBoundsAreaKm2(activeBounds);
+    const center = getBoundsCenter(activeBounds);
+
+    if (datasetList.length === 0) {
+      return `### Active Area Spatial Overview\n\n` +
+        `- **Location Center**: \`${center[1].toFixed(4)}° N, ${center[0].toFixed(4)}° E\`\n` +
+        `- **Selected Extent**: \`${widthKm.toFixed(2)} km × ${heightKm.toFixed(2)} km\` (**${areaKm2.toFixed(2)} km²**)\n\n` +
+        `No data layers are loaded in memory yet. Draw a rectangle or ask me to load hospitals, schools, restaurants, roads, or 3D buildings for this area.`;
+    }
+
+    const rowsSummary = datasetList.map((ds) => {
+      const density = (ds.rowCount / areaKm2).toFixed(2);
+      return `| **${ds.name}** | \`${ds.format.toUpperCase()}\` | **${ds.rowCount.toLocaleString()}** | **${density} / km²** |`;
+    }).join('\n');
+
+    const totalFeatures = datasetList.reduce((sum, ds) => sum + ds.rowCount, 0);
+
+    return `### Active Area Spatial Intelligence Summary\n\n` +
+      `- **Location Center**: \`${center[1].toFixed(4)}° N, ${center[0].toFixed(4)}° E\`\n` +
+      `- **Selected Sector Size**: \`${widthKm.toFixed(2)} km × ${heightKm.toFixed(2)} km\` (**${areaKm2.toFixed(2)} km²**)\n` +
+      `- **Total Features Loaded**: **${totalFeatures.toLocaleString()}** across **${datasetList.length} layer(s)**\n\n` +
+      `#### Active Layer Breakdown\n` +
+      `| Layer Name | Format | Feature Count | Density |\n` +
+      `| :--- | :--- | :--- | :--- |\n` +
+      `${rowsSummary}\n\n` +
+      `*All layers are currently rendered on the vector map canvas with interactive hover popping.*`;
+  }
+
+  // 2. Spatial Ratio & Analytical Comparison Handler
+  if (/\b(ratio|proportion|compare|comparison|versus|vs)\b/.test(lowerQ) ||
+      (/\b(hospital|hospitals|hospitallk)\b/.test(lowerQ) && /\b(school|schools|schooll)\b/.test(lowerQ))) {
+    const datasets = useDataStore.getState().datasets;
+    const { areaKm2 } = getBoundsAreaKm2(activeBounds);
+
+    let hospitalDs = Object.values(datasets).find((d) => /\b(hospital|healthcare)\b/i.test(d.name));
+    let schoolDs = Object.values(datasets).find((d) => /\b(school)\b/i.test(d.name));
+
+    if (!hospitalDs) {
+      try {
+        const fetched = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds), 'hospital');
+        if (fetched.rowCount > 0) {
+          addDatasetWithLayer(fetched, 'OSM Hospitals', {
+            radius: 16,
+            radiusMinPixels: 9,
+            fillColor: [239, 68, 68],
+            strokeColor: [255, 255, 255],
+            strokeWidth: 2.5,
+          });
+          hospitalDs = fetched;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!schoolDs) {
+      try {
+        const fetched = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds), 'school');
+        if (fetched.rowCount > 0) {
+          addDatasetWithLayer(fetched, 'OSM Schools', {
+            radius: 14,
+            radiusMinPixels: 8,
+            fillColor: [59, 130, 246],
+            strokeColor: [255, 255, 255],
+            strokeWidth: 2,
+          });
+          schoolDs = fetched;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const hospitalCount = hospitalDs?.rowCount || 0;
+    const schoolCount = schoolDs?.rowCount || 0;
+
+    if (hospitalCount === 0 && schoolCount === 0) {
+      return 'I checked the active area, but could not find loaded hospital or school layers. Ask me to load hospitals or schools first!';
+    }
+
+    const ratioHospToSchool = schoolCount > 0 ? (hospitalCount / schoolCount).toFixed(2) : 'N/A';
+    const ratioSchoolToHosp = hospitalCount > 0 ? (schoolCount / hospitalCount).toFixed(2) : 'N/A';
+
+    const hospitalDensity = (hospitalCount / areaKm2).toFixed(2);
+    const schoolDensity = (schoolCount / areaKm2).toFixed(2);
+
+    return `### Spatial Ratio & Analytical Comparison\n\n` +
+      `**Active Analysis Area**: **${areaKm2.toFixed(2)} km²**\n\n` +
+      `| Category | Total Features | Spatial Density |\n` +
+      `| :--- | :--- | :--- |\n` +
+      `| **Hospitals / Healthcare** | **${hospitalCount}** | **${hospitalDensity} / km²** |\n` +
+      `| **Schools / Education** | **${schoolCount}** | **${schoolDensity} / km²** |\n\n` +
+      `#### Analytical Ratios\n` +
+      `- **Hospital-to-School Ratio**: **${hospitalCount} : ${schoolCount}** (or **${ratioHospToSchool} hospitals for every 1 school**)\n` +
+      `- **School-to-Hospital Ratio**: **1 : ${ratioSchoolToHosp}** (or **${ratioSchoolToHosp} schools for every 1 hospital**)\n\n` +
+      `*Both datasets are actively rendered on your vector map canvas.*`;
+  }
+
+  // 3. Density Analysis Handler
+  if (/\b(density|densities|concentration)\b/.test(lowerQ) && !inferAmenityRequest(query)) {
+    const datasets = useDataStore.getState().datasets;
+    const datasetList = Object.values(datasets);
+    const { areaKm2 } = getBoundsAreaKm2(activeBounds);
+
+    if (datasetList.length === 0) {
+      return `The active selected area covers **${areaKm2.toFixed(2)} km²**, but no point datasets are loaded yet. Ask me to load hospitals, restaurants, or schools first to calculate density!`;
+    }
+
+    const densityRows = datasetList.map((ds) => {
+      const density = (ds.rowCount / areaKm2).toFixed(2);
+      return `| **${ds.name}** | **${ds.rowCount.toLocaleString()}** | **${density} / km²** |`;
+    }).join('\n');
+
+    return `### Spatial Density Analysis\n\n` +
+      `**Active Sector Area**: **${areaKm2.toFixed(2)} km²**\n\n` +
+      `| Dataset / Layer | Total Features | Calculated Density |\n` +
+      `| :--- | :--- | :--- |\n` +
+      `${densityRows}\n\n` +
+      `*Density is calculated as total feature count divided by the active sector area in square kilometers.*`;
+  }
+
   if (/\b(nearest|closest|nearby)\b/.test(lowerQ) && /\b(hospital|hospitals|clinic|healthcare)\b/.test(lowerQ)) {
     if (!hasSelectedArea) {
       return 'I do not see an active rectangle selection, so I need the analysis area first. Draw a rectangle or say “use current viewport” so I do not mix this up with an older place like Dehiwala.';
@@ -1037,6 +1179,14 @@ const runLocalSpatialCommand = async (
         }),
       });
 
+      const { areaKm2 } = getBoundsAreaKm2(activeBounds);
+      const densityVal = (ds.rowCount / areaKm2).toFixed(2);
+      const wantsDensity = /\b(density|densities|concentration|calculate|calcuate)\b/i.test(lowerQ);
+
+      const densityText = wantsDensity
+        ? `\n\n**Spatial Density Analytics**:\n- **Total Count**: **${ds.rowCount.toLocaleString()} ${amenityRequest.label.toLowerCase()}**\n- **Active Sector Area**: **${areaKm2.toFixed(2)} km²**\n- **Calculated Density**: **${densityVal} ${amenityRequest.label.toLowerCase()} / km²**`
+        : '';
+
       const preview = ds.records.slice(0, 20).map((record, idx) => {
         const details = [
           record.amenity,
@@ -1046,7 +1196,7 @@ const runLocalSpatialCommand = async (
         return `${idx + 1}. **${record.name || 'Unnamed POI'}**${details ? ` - ${details}` : ''}`;
       }).join('\n');
 
-      return `Fetched **${ds.rowCount.toLocaleString()} OSM ${amenityRequest.label.toLowerCase()}** from Overpass ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'} and loaded them as a map layer.\n\n${preview}${ds.rowCount > 20 ? '\n\nShowing first 20 in chat; full list is in the data table.' : ''}`;
+      return `Fetched **${ds.rowCount.toLocaleString()} OSM ${amenityRequest.label.toLowerCase()}** from Overpass ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'} and loaded them as a map layer.${densityText}\n\n${preview}${ds.rowCount > 20 ? '\n\nShowing first 20 in chat; full list is in the data table.' : ''}`;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Overpass amenity lookup failed';
       return `I queried Overpass for ${amenityRequest.label.toLowerCase()} in the active area, but no layer could be loaded: ${msg}`;
