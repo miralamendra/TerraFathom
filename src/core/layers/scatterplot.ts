@@ -3,6 +3,7 @@ import { type LayerDefinition, type LayerConfig, getBlendParameters } from './ba
 import { type ProcessedDataset, type DatasetRecord } from '@/types/dataset';
 import { getColorScale, getLinearScale, getOrdinalScale } from '../colors/scales';
 import { getPalette } from '../colors/palettes';
+import { useUIStore } from '@/stores/ui-store';
 
 interface GeometryObj {
   type: string;
@@ -15,20 +16,22 @@ export const scatterplotDefinition: LayerDefinition = {
   icon: 'CircleDot',
   requiredGeometry: 'point',
   defaultConfig: {
-    opacity: 0.8,
+    opacity: 0.9,
     visible: true,
-    blendMode: 'additive',
+    blendMode: 'normal',
     
     colorMode: 'fixed',
     fillColor: [79, 124, 255], // Accent Blue (#4F7CFF)
     strokeColor: [255, 255, 255],
-    strokeWidth: 0,
+    strokeWidth: 2,
     colorScale: 'linear',
     colorPalette: 'curated',
 
     radiusMode: 'fixed',
-    radius: 12,
-    radiusRange: [3, 30],
+    radius: 14,
+    radiusRange: [4, 32],
+    radiusMinPixels: 8,
+    radiusMaxPixels: 100,
 
     hexagonRadius: 1000,
     elevationScale: 50,
@@ -48,6 +51,14 @@ export const scatterplotDefinition: LayerDefinition = {
   },
   buildDeckLayer: (id: string, dataset: ProcessedDataset, config: LayerConfig) => {
     const data = dataset.records;
+    const selectedRowIndex = useUIStore.getState().selectedRowIndex;
+    const selectedDatasetId = useUIStore.getState().selectedDatasetId;
+    const isSelectedDataset = dataset.id === selectedDatasetId;
+
+    const minRadiusPixels = config.radiusMinPixels ?? 8;
+    const maxRadiusPixels = config.radiusMaxPixels ?? 100;
+    const strokeWidth = config.strokeWidth ?? 2;
+    const strokeColor = config.strokeColor || [255, 255, 255];
 
     // COLOR ACCESSOR MAPPING
     let getFillColor = (_d: DatasetRecord): [number, number, number] => config.fillColor || [79, 124, 255];
@@ -81,16 +92,22 @@ export const scatterplotDefinition: LayerDefinition = {
       }
     }
 
-    // SIZE/RADIUS ACCESSOR MAPPING
-    let getRadius = (_d: DatasetRecord): number => config.radius;
+    // SIZE/RADIUS ACCESSOR MAPPING WITH INTERACTIVE POPPING FOR SELECTED POINT
+    let getRadius = (d: DatasetRecord): number => {
+      const base = config.radius || 14;
+      const isSelected = isSelectedDataset && typeof selectedRowIndex === 'number' && d.__id === selectedRowIndex;
+      return isSelected ? base * 1.45 : base;
+    };
     
     if (config.radiusMode === 'mapped' && config.radiusField) {
       const stats = dataset.fields.find((f) => f.name === config.radiusField);
       if (stats && typeof stats.min === 'number' && typeof stats.max === 'number') {
-        const radiusScale = getLinearScale([stats.min, stats.max], config.radiusRange || [3, 30]);
+        const radiusScale = getLinearScale([stats.min, stats.max], config.radiusRange || [4, 32]);
         getRadius = (d: DatasetRecord) => {
           const val = Number(d[config.radiusField!]);
-          return isNaN(val) ? config.radiusRange[0] : radiusScale(val);
+          const base = isNaN(val) ? (config.radiusRange ? config.radiusRange[0] : 8) : radiusScale(val);
+          const isSelected = isSelectedDataset && typeof selectedRowIndex === 'number' && d.__id === selectedRowIndex;
+          return isSelected ? base * 1.45 : base;
         };
       }
     }
@@ -104,21 +121,37 @@ export const scatterplotDefinition: LayerDefinition = {
         getPosition: (d: DatasetRecord) => [Number(d[lngF]), Number(d[latF])],
         getRadius,
         getFillColor,
-        getLineColor: config.strokeColor || [255, 255, 255],
-        getLineWidth: config.strokeWidth,
+        getLineColor: strokeColor,
+        getLineWidth: strokeWidth,
         radiusScale: 1,
-        radiusMinPixels: 1,
-        radiusMaxPixels: 100,
-        stroked: config.strokeWidth > 0,
+        radiusMinPixels: minRadiusPixels,
+        radiusMaxPixels: maxRadiusPixels,
+        lineWidthMinPixels: 1.5,
+        stroked: true,
         filled: true,
         opacity: config.opacity,
         visible: config.visible,
         pickable: true,
+        autoHighlight: true,
+        highlightColor: [255, 255, 255, 140],
         parameters: getBlendParameters(config.blendMode),
+        transitions: {
+          getRadius: {
+            duration: 250,
+            easing: (t: number) => t * (2 - t),
+          },
+          getFillColor: {
+            duration: 200,
+          },
+          getLineWidth: {
+            duration: 200,
+          },
+        },
         updateTriggers: {
-          getRadius: [config.radiusMode, config.radius, config.radiusField, config.radiusRange],
+          getRadius: [config.radiusMode, config.radius, config.radiusField, config.radiusRange, selectedRowIndex, selectedDatasetId],
           getFillColor: [config.colorMode, config.fillColor, config.colorField, config.colorPalette, config.colorScale],
           getLineWidth: [config.strokeWidth],
+          getLineColor: [config.strokeColor],
         },
       });
     }
@@ -138,23 +171,40 @@ export const scatterplotDefinition: LayerDefinition = {
       },
       getRadius,
       getFillColor,
-      getLineColor: config.strokeColor || [255, 255, 255],
-      getLineWidth: config.strokeWidth,
+      getLineColor: strokeColor,
+      getLineWidth: strokeWidth,
       radiusScale: 1,
-      radiusMinPixels: 1,
-      radiusMaxPixels: 100,
-      stroked: config.strokeWidth > 0,
+      radiusMinPixels: minRadiusPixels,
+      radiusMaxPixels: maxRadiusPixels,
+      lineWidthMinPixels: 1.5,
+      stroked: true,
       filled: true,
       opacity: config.opacity,
       visible: config.visible,
       pickable: true,
+      autoHighlight: true,
+      highlightColor: [255, 255, 255, 140],
       parameters: getBlendParameters(config.blendMode),
+      transitions: {
+        getRadius: {
+          duration: 250,
+          easing: (t: number) => t * (2 - t),
+        },
+        getFillColor: {
+          duration: 200,
+        },
+        getLineWidth: {
+          duration: 200,
+        },
+      },
       updateTriggers: {
-        getRadius: [config.radiusMode, config.radius, config.radiusField, config.radiusRange],
+        getRadius: [config.radiusMode, config.radius, config.radiusField, config.radiusRange, selectedRowIndex, selectedDatasetId],
         getFillColor: [config.colorMode, config.fillColor, config.colorField, config.colorPalette, config.colorScale],
         getLineWidth: [config.strokeWidth],
+        getLineColor: [config.strokeColor],
       },
     });
   },
 };
 export default scatterplotDefinition;
+

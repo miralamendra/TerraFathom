@@ -44,7 +44,10 @@ export const useDataStore = create<DataState>((set, get) => ({
           colorMode: 'mapped',
           colorField: 'total_duration',
           colorPalette: 'magma',
-          strokeWidth: 0,
+          strokeWidth: 2,
+          strokeColor: [255, 255, 255],
+          radius: 14,
+          radiusMinPixels: 8,
         });
         const compatibles = getCompatibleLayers(dataset);
         if (compatibles.some((c) => c.type === 'geojson')) {
@@ -52,7 +55,8 @@ export const useDataStore = create<DataState>((set, get) => ({
             colorMode: 'mapped',
             colorField: 'total_duration',
             colorPalette: 'magma',
-            strokeWidth: 0,
+            strokeWidth: 2,
+            strokeColor: [255, 255, 255],
           });
         }
       } else if (nameLower.includes('earthquake')) {
@@ -60,13 +64,22 @@ export const useDataStore = create<DataState>((set, get) => ({
           colorPalette: 'redBlue',
         });
         addLayer(dataset.id, 'scatterplot', `${dataset.name} Points`, {
-          fillColor: [75, 85, 99],
+          fillColor: [239, 68, 68],
+          strokeColor: [255, 255, 255],
+          strokeWidth: 2,
+          radius: 14,
+          radiusMinPixels: 8,
         });
       } else {
         const compatibles = getCompatibleLayers(dataset);
         if (compatibles.length > 0) {
           const firstType = compatibles[0].type;
-          addLayer(dataset.id, firstType, `${dataset.name} Visual`);
+          addLayer(dataset.id, firstType, `${dataset.name} Visual`, {
+            radius: 14,
+            radiusMinPixels: 8,
+            strokeWidth: 2,
+            strokeColor: [255, 255, 255],
+          });
         }
       }
     }

@@ -594,7 +594,22 @@ const addDatasetWithLayer = (
 ) => {
   useDataStore.getState().addDataset(dataset);
   useLayerStore.getState().removeLayersForDataset(dataset.id);
-  useLayerStore.getState().addLayer(dataset.id, 'geojson', layerName, config);
+
+  const isPointDataset = dataset.format === 'csv' || (dataset.records.length > 0 && dataset.records.every((r) => {
+    const geom = r.geometry as any;
+    return geom?.type === 'Point' || geom?.type === 'MultiPoint';
+  }));
+  const layerType = isPointDataset ? 'scatterplot' : 'geojson';
+
+  useLayerStore.getState().addLayer(dataset.id, layerType, layerName, {
+    radius: 14,
+    radiusMinPixels: 8,
+    strokeWidth: 2,
+    strokeColor: [255, 255, 255],
+    opacity: 0.95,
+    blendMode: 'normal',
+    ...config,
+  });
   useUIStore.getState().setSelectedDatasetId(dataset.id);
 };
 
@@ -965,11 +980,12 @@ const runLocalSpatialCommand = async (
       amenities.name = `Nearest Hospitals (${hospitalRecords.length})`;
       amenities.rowCount = hospitalRecords.length;
       addDatasetWithLayer(amenities, 'Nearest Hospitals', {
-        radius: 7,
-        fillColor: [39, 166, 68],
+        radius: 16,
+        radiusMinPixels: 9,
+        fillColor: [239, 68, 68], // Medical Red (#EF4444)
         strokeColor: [255, 255, 255],
-        strokeWidth: 1,
-        opacity: 0.9,
+        strokeWidth: 2.5,
+        opacity: 0.95,
         blendMode: 'normal',
       });
       addRoutePreview(center, nearest.coords, `Route Preview to ${nearest.record.name || 'Nearest Hospital'}`);
@@ -990,11 +1006,27 @@ const runLocalSpatialCommand = async (
     try {
       const ds = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds), amenityRequest.amenity);
       const isSpecific = Boolean(amenityRequest.amenity);
+      
+      const amenityKey = (amenityRequest.amenity || '').toLowerCase();
+      let fillColor: [number, number, number] = [16, 185, 129]; // Emerald
+      if (['restaurant', 'fast_food', 'food_court'].includes(amenityKey)) {
+        fillColor = [249, 115, 22]; // Tangerine/Coral (#F97316)
+      } else if (['hospital', 'clinic', 'doctors', 'pharmacy'].includes(amenityKey)) {
+        fillColor = [239, 68, 68]; // Crimson Red (#EF4444)
+      } else if (['cafe', 'bar', 'pub'].includes(amenityKey)) {
+        fillColor = [217, 119, 6]; // Coffee Amber (#D97706)
+      } else if (['school', 'university', 'college', 'library'].includes(amenityKey)) {
+        fillColor = [59, 130, 246]; // Royal Blue (#3B82F6)
+      } else if (['bank', 'atm'].includes(amenityKey)) {
+        fillColor = [16, 185, 129]; // Emerald Green
+      }
+
       addDatasetWithLayer(ds, `OSM ${amenityRequest.label}`, {
-        radius: isSpecific ? 6 : 5,
-        fillColor: amenityRequest.amenity === 'restaurant' ? [232, 93, 63] : [39, 166, 68],
+        radius: isSpecific ? 14 : 12,
+        radiusMinPixels: 8,
+        fillColor,
         strokeColor: [255, 255, 255],
-        strokeWidth: 1,
+        strokeWidth: 2,
         opacity: 0.95,
         blendMode: 'normal',
         ...(isSpecific ? {} : {

@@ -20,6 +20,8 @@ export interface LayerConfig {
   radius: number; // size multiplier
   radiusField?: string;
   radiusRange: [number, number]; // [min, max] size bounds
+  radiusMinPixels?: number;
+  radiusMaxPixels?: number;
   strokeWidth: number;
   
   // Hexagon

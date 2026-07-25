@@ -3,6 +3,7 @@ import { type LayerDefinition, type LayerConfig, getBlendParameters } from './ba
 import { type ProcessedDataset } from '@/types/dataset';
 import { getColorScale, getOrdinalScale } from '../colors/scales';
 import { getPalette } from '../colors/palettes';
+import { useUIStore } from '@/stores/ui-store';
 import type { Feature } from 'geojson';
 
 const GEOM_REGEX = /(geojson|geom|_geometry)/i;
@@ -13,9 +14,9 @@ export const geojsonDefinition: LayerDefinition = {
   icon: 'Layers',
   requiredGeometry: 'polygon',
   defaultConfig: {
-    opacity: 0.6,
+    opacity: 0.8,
     visible: true,
-    blendMode: 'additive',
+    blendMode: 'normal',
     
     colorMode: 'fixed',
     fillColor: [110, 95, 185], // Muted Violet
@@ -25,8 +26,10 @@ export const geojsonDefinition: LayerDefinition = {
     colorPalette: 'curated',
 
     radiusMode: 'fixed',
-    radius: 10,
-    radiusRange: [2, 30],
+    radius: 14,
+    radiusRange: [4, 32],
+    radiusMinPixels: 8,
+    radiusMaxPixels: 100,
 
     hexagonRadius: 1000,
     elevationScale: 50,
@@ -54,6 +57,15 @@ export const geojsonDefinition: LayerDefinition = {
   buildDeckLayer: (id: string, dataset: ProcessedDataset, config: LayerConfig) => {
     const data = dataset.records;
     const headers = dataset.fields.map((f) => f.name);
+
+    const selectedRowIndex = useUIStore.getState().selectedRowIndex;
+    const selectedDatasetId = useUIStore.getState().selectedDatasetId;
+    const isSelectedDataset = dataset.id === selectedDatasetId;
+
+    const baseRadius = config.radius || 14;
+    const minRadiusPixels = config.radiusMinPixels ?? 8;
+    const strokeWidth = config.strokeWidth ?? 2;
+    const strokeColor = config.strokeColor || [255, 255, 255];
 
     const features: Feature[] = [];
     if (dataset.format === 'geojson') {
@@ -146,6 +158,13 @@ export const geojsonDefinition: LayerDefinition = {
       }
     }
 
+    let getPointRadius = (f: unknown): number => {
+      const featureObj = f as Feature;
+      const propId = featureObj.properties?.__id ?? featureObj.properties?.id;
+      const isSelected = isSelectedDataset && typeof selectedRowIndex === 'number' && propId === selectedRowIndex;
+      return isSelected ? baseRadius * 1.45 : baseRadius;
+    };
+
     // HEIGHT ACCESSOR MAPPING
     let getElevation = (f: unknown): number => {
       const featureObj = f as Feature;
@@ -175,21 +194,48 @@ export const geojsonDefinition: LayerDefinition = {
       visible: config.visible,
       pickable: true,
       autoHighlight: true,
+      highlightColor: [255, 255, 255, 140],
       extruded: config.extruded,
       filled: true,
       stroked: !isSatellite,
       getFillColor,
-      getLineColor: isSatellite ? [0, 0, 0, 0] : (config.colorMode === 'mapped' ? getFillColor : (config.strokeColor || [255, 255, 255])),
-      getLineWidth: isSatellite ? 0 : (config.strokeWidth || 2),
-      lineWidthMinPixels: isSatellite ? 0 : (config.strokeWidth || 1),
+      getLineColor: isSatellite ? [0, 0, 0, 0] : (config.colorMode === 'mapped' ? getFillColor : strokeColor),
+      getLineWidth: isSatellite ? 0 : strokeWidth,
+      lineWidthMinPixels: isSatellite ? 0 : 1.5,
+      // Point styling for GeoJSON point features
+      pointRadiusMinPixels: minRadiusPixels,
+      pointRadiusMaxPixels: 100,
+      pointRadiusScale: 1,
+      getPointRadius,
+      getPointFillColor: getFillColor,
+      getPointLineColor: isSatellite ? [0, 0, 0, 0] : strokeColor,
+      getPointLineWidth: isSatellite ? 0 : strokeWidth,
+      pointLineWidthMinPixels: isSatellite ? 0 : 1.5,
+      pointStroked: !isSatellite,
+      pointFilled: true,
       getElevation,
       elevationScale: config.elevationScale || 1,
       ...getBlendParameters(config.blendMode),
-      
+      transitions: {
+        getPointRadius: {
+          duration: 250,
+          easing: (t: number) => t * (2 - t),
+        },
+        getPointFillColor: {
+          duration: 200,
+        },
+        getFillColor: {
+          duration: 200,
+        },
+      },
       updateTriggers: {
         getFillColor: [config.colorMode, config.fillColor, config.colorField, config.colorPalette, config.colorScale],
         getLineColor: [config.colorMode, config.strokeColor, config.colorField, config.colorPalette, config.colorScale],
         getLineWidth: [config.strokeWidth],
+        getPointRadius: [config.radiusMode, config.radius, selectedRowIndex, selectedDatasetId],
+        getPointFillColor: [config.colorMode, config.fillColor, config.colorField, config.colorPalette, config.colorScale],
+        getPointLineColor: [config.strokeColor],
+        getPointLineWidth: [config.strokeWidth],
         getElevation: [config.geojsonElevationField],
         elevationScale: [config.elevationScale],
         extruded: [config.extruded],
@@ -198,3 +244,4 @@ export const geojsonDefinition: LayerDefinition = {
   },
 };
 export default geojsonDefinition;
+

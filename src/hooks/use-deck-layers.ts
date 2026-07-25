@@ -2,6 +2,7 @@ import { Layer } from 'deck.gl';
 import { useLayerStore } from '@/stores/layer-store';
 import { useDataStore } from '@/stores/data-store';
 import { useFilterStore } from '@/stores/filter-store';
+import { useUIStore } from '@/stores/ui-store';
 import { getLayerDefinition } from '@/core/layers/layer-registry';
 import { applyFilters } from '@/core/filters/filter-engine';
 import { useAnimationStore } from '@/stores/animation-store';
@@ -14,6 +15,8 @@ export function useDeckLayers(): Layer[] {
   const datasets = useDataStore((s) => s.datasets);
   const filters = useFilterStore((s) => s.filters);
   const selectedDatasetId = useDataStore((s) => s.selectedDatasetId);
+  const selectedRowIndex = useUIStore((s) => s.selectedRowIndex);
+  void selectedRowIndex;
 
   // Read current animation state to trigger re-renders on tick
   const animationField = useAnimationStore((s) => s.timeField);

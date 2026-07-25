@@ -534,7 +534,7 @@ export function MapContainer() {
             : { doubleClickZoom: false, dragRotate: false, touchRotate: false, dragPan: false }
         }
         layers={layersList}
-        getCursor={({ isDragging }) => (isDragging ? 'grabbing' : 'grab')}
+        getCursor={({ isHovering, isDragging }) => (isDragging ? 'grabbing' : (isHovering ? 'pointer' : 'grab'))}
         onHover={handleHover}
         onClick={handleClick}
         onDragStart={handleDragStart}
