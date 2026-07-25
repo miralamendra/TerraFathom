@@ -3,7 +3,11 @@ import { type LayerInstance, type LayerType, type LayerConfig } from '@/core/lay
 import { getLayerDefinition } from '@/core/layers/layer-registry';
 import { useUIStore } from './ui-store';
 import { getMapInstance } from '@/core/map/map-instance';
-import { updateSpaceSyntaxStyleFromLayerConfig, type SpaceSyntaxScale } from '@/services/space-syntax-pmtiles';
+import {
+  unloadSpaceSyntaxPMTilesLayer,
+  updateSpaceSyntaxStyleFromLayerConfig,
+  type SpaceSyntaxScale
+} from '@/services/space-syntax-pmtiles';
 
 interface LayerState {
   layers: LayerInstance[];
@@ -22,6 +26,42 @@ interface LayerState {
 const getSpaceSyntaxScale = (datasetId: string): SpaceSyntaxScale =>
   datasetId.includes('10km') ? '10km' : '500m';
 
+const normalizeSpaceSyntaxField = (field: string | undefined, scale: SpaceSyntaxScale): string | undefined => {
+  if (!field) return undefined;
+  const lower = field.toLowerCase().replace(/[_\s-]+/g, '');
+
+  if (lower.includes('nqpda') || lower.includes('integration')) {
+    return scale === '10km' ? 'NQPDA10000' : 'NQPDA500';
+  }
+  if (lower.includes('mad')) {
+    return scale === '10km' ? 'MAD10000' : 'MAD500';
+  }
+  if (lower.includes('bta') || lower.includes('choice')) {
+    return scale === '10km' ? 'BtA10000' : 'BtA500';
+  }
+
+  return field.replace(/_norm$/i, '');
+};
+
+const normalizeSpaceSyntaxConfig = (
+  datasetId: string,
+  config: Partial<LayerConfig>
+): Partial<LayerConfig> => {
+  if (!datasetId.includes('space-syntax')) return config;
+
+  const scale = getSpaceSyntaxScale(datasetId);
+  const next: Partial<LayerConfig> = {
+    ...config,
+    colorScale: 'quantile',
+  };
+
+  if (config.colorField !== undefined) {
+    next.colorField = normalizeSpaceSyntaxField(config.colorField, scale);
+  }
+
+  return next;
+};
+
 export const useLayerStore = create<LayerState>((set, get) => ({
   layers: [],
   selectedLayerId: null,
@@ -35,7 +75,7 @@ export const useLayerStore = create<LayerState>((set, get) => ({
       name,
       type,
       datasetId,
-      config: { ...def.defaultConfig, ...configOverrides },
+      config: normalizeSpaceSyntaxConfig(datasetId, { ...def.defaultConfig, ...configOverrides }) as LayerConfig,
     };
 
     set((state) => ({
@@ -47,6 +87,12 @@ export const useLayerStore = create<LayerState>((set, get) => ({
   },
 
   removeLayer: (id) => {
+    const layer = get().layers.find((l) => l.id === id);
+    const map = getMapInstance();
+    if (map && layer?.datasetId.includes('space-syntax')) {
+      unloadSpaceSyntaxPMTilesLayer(map, getSpaceSyntaxScale(layer.datasetId));
+    }
+
     set((state) => {
       const nextLayers = state.layers.filter((l) => l.id !== id);
       const isSelected = state.selectedLayerId === id;
@@ -84,13 +130,14 @@ export const useLayerStore = create<LayerState>((set, get) => ({
     const map = getMapInstance();
     const layer = get().layers.find((l) => l.id === id);
     if (map && layer && layer.datasetId.includes('space-syntax')) {
-      const nextConfig = { ...layer.config, ...config };
+      const safeConfig = normalizeSpaceSyntaxConfig(layer.datasetId, config);
+      const nextConfig = { ...layer.config, ...safeConfig };
       updateSpaceSyntaxStyleFromLayerConfig(map, nextConfig, getSpaceSyntaxScale(layer.datasetId));
     }
 
     set((state) => ({
       layers: state.layers.map((l) =>
-        l.id === id ? { ...l, config: { ...l.config, ...config } } : l
+        l.id === id ? { ...l, config: { ...l.config, ...normalizeSpaceSyntaxConfig(l.datasetId, config) } } : l
       ),
     }));
   },

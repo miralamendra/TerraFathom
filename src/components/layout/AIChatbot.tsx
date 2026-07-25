@@ -6,7 +6,11 @@ import { useUIStore } from '@/stores/ui-store';
 import { useDataStore } from '@/stores/data-store';
 import { useMapStore } from '@/stores/map-store';
 import { useLayerStore } from '@/stores/layer-store';
-import { fetchAndParseOSMBuildings } from '@/core/data/parsers/osm-parser';
+import {
+  fetchAndParseOSMAmenities,
+  fetchAndParseOSMBuildings,
+  fetchAndParseOSMRoads
+} from '@/core/data/parsers/osm-parser';
 import { toast } from 'sonner';
 import { cn } from '@/components/ui/utils';
 import { loadSampleDataset } from '@/core/data/sample-data';
@@ -14,8 +18,10 @@ import { getMapInstance } from '@/core/map/map-instance';
 import {
   renderAIHighlightResults,
   clearAIHighlightResults,
+  setSpaceSyntaxSpatialFilter,
   updateSpaceSyntaxStyleFromLayerConfig
 } from '@/services/space-syntax-pmtiles';
+import { processDataset } from '@/core/data/processors/data-processor';
 import type { LayerConfig, LayerInstance } from '@/core/layers/base-layer';
 import type { FieldStats, ProcessedDataset } from '@/types/dataset';
 
@@ -170,9 +176,9 @@ const normalizePaletteId = (paletteId?: string): string | undefined => {
 const normalizeMetricFieldId = (fieldId?: string): string | undefined => {
   if (!fieldId) return undefined;
   const lower = fieldId.toLowerCase();
-  if (lower === 'bta500' || lower === 'choice_500m') return 'BtA500_norm';
-  if (lower === 'bta10000' || lower === 'choice_10k') return 'BtA10000_norm';
-  if (lower === 'choice') return 'choice_norm';
+  if (lower === 'bta500' || lower === 'choice_500m') return 'BtA500';
+  if (lower === 'bta10000' || lower === 'choice_10k') return 'BtA10000';
+  if (lower === 'choice') return 'BtA500';
   if (lower === 'nqpda500' || lower === 'integration_500m') return 'NQPDA500_norm';
   if (lower === 'nqpda10000' || lower === 'integration_10k') return 'NQPDA10000_norm';
   if (lower === 'integration') return 'integration_norm';
@@ -191,13 +197,15 @@ const cleanMessageText = (text: string) => {
 const executeToolCall = async (
   toolName: string,
   args: Record<string, any>,
-  activeBounds: [number, number, number, number]
+  activeBounds: [number, number, number, number],
+  hasSelectedArea = false
 ): Promise<{ success: boolean; data?: any; error?: string }> => {
   let map = getMapInstance();
 
   switch (toolName) {
     case 'get_top_segments': {
       try {
+        const [west, south, east, north] = activeBounds;
         const queryRes = await fetch('/api/v1/urban-engine/segments/query', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -205,7 +213,8 @@ const executeToolCall = async (
             metric: args.metric || 'integration',
             layer: args.layer || '500m',
             n: args.n || 5,
-            order: args.order || 'desc'
+            order: args.order || 'desc',
+            ...(hasSelectedArea ? { bbox: { west, south, east, north } } : {})
           })
         });
 
@@ -272,7 +281,10 @@ const executeToolCall = async (
     case 'loadSampleDataset': {
       const sampleId = args.sampleId || 'sample-space-syntax-500m';
       try {
-        await loadSampleDataset(sampleId);
+        await loadSampleDataset(sampleId, hasSelectedArea ? { bounds: activeBounds } : undefined);
+        if (hasSelectedArea && map && sampleId.includes('space-syntax')) {
+          setSpaceSyntaxSpatialFilter(map, activeBounds, sampleId.includes('10km') ? '10km' : '500m');
+        }
         toast.success(`Loaded dataset: ${sampleId}`);
         return { success: true, data: { status: `Loaded dataset ${sampleId}` } };
       } catch (err) {
@@ -322,6 +334,7 @@ const executeToolCall = async (
         const [west, south, east, north] = activeBounds;
         const ds = await fetchAndParseOSMBuildings([south, west, north, east]);
         useDataStore.getState().addDataset(ds);
+        useLayerStore.getState().removeLayersForDataset(ds.id);
         useLayerStore.getState().addLayer(ds.id, 'geojson', ds.name, {
           extruded: true,
           geojsonElevationField: 'height',
@@ -400,7 +413,10 @@ const inferPaletteConfig = (query: string): Record<string, string> => {
   if (/\b(linear)\b/i.test(query)) config.colorScale = 'linear';
   if (/\b(quantize|stepped|bins?)\b/i.test(query)) config.colorScale = 'quantize';
   if (/\b(quantile)\b/i.test(query)) config.colorScale = 'quantile';
-  if (/\b(choice|betweenness|bta)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000_norm' : 'BtA500_norm';
+  if (/\b(choice|betweenness|bta)\b/i.test(query)) {
+    config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000' : 'BtA500';
+    config.colorScale = 'quantile';
+  }
   if (/\b(integration|accessibility|walkability)\b/i.test(query)) config.colorField = 'integration_norm';
   if (/\b(nqpda)\b/i.test(query)) config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'NQPDA10000_norm' : 'NQPDA500_norm';
   return config;
@@ -516,11 +532,12 @@ const resolveDatasetAwareStyle = (query: string): {
     if (!field || field.name === 'geometry') continue;
 
     const isCategorical = field.type === 'string' || field.type === 'boolean';
+    const isSpaceSyntax = layer.datasetId.includes('space-syntax');
     const paletteConfig = inferPaletteConfig(query);
     const config: Partial<LayerConfig> = {
       colorMode: 'mapped',
       colorField: field.name,
-      colorScale: isCategorical ? 'ordinal' : (field.name.endsWith('_norm') ? 'linear' : (paletteConfig.colorScale as LayerConfig['colorScale']) || 'quantile'),
+      colorScale: isCategorical ? 'ordinal' : (isSpaceSyntax ? 'quantile' : (field.name.endsWith('_norm') ? 'linear' : (paletteConfig.colorScale as LayerConfig['colorScale']) || 'quantile')),
       colorPalette: paletteConfig.colorPalette || (isCategorical ? 'bold' : field.name.endsWith('_norm') ? 'space-syntax' : 'turbo'),
     };
 
@@ -535,6 +552,78 @@ const resolveDatasetAwareStyle = (query: string): {
   return null;
 };
 
+const toOsmBounds = (bounds: [number, number, number, number]): [number, number, number, number] => {
+  const [west, south, east, north] = bounds;
+  return [south, west, north, east];
+};
+
+const getBoundsCenter = (bounds: [number, number, number, number]): [number, number] => {
+  const [west, south, east, north] = bounds;
+  return [(west + east) / 2, (south + north) / 2];
+};
+
+const distanceKm = (from: [number, number], to: [number, number]): number => {
+  const [lon1, lat1] = from;
+  const [lon2, lat2] = to;
+  const r = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const addDatasetWithLayer = (
+  dataset: ProcessedDataset,
+  layerName: string,
+  config: Partial<LayerConfig>
+) => {
+  useDataStore.getState().addDataset(dataset);
+  useLayerStore.getState().removeLayersForDataset(dataset.id);
+  useLayerStore.getState().addLayer(dataset.id, 'geojson', layerName, config);
+  useUIStore.getState().setSelectedDatasetId(dataset.id);
+};
+
+const addRoutePreview = (
+  start: [number, number],
+  end: [number, number],
+  name: string
+) => {
+  const routeGeojson = {
+    type: 'FeatureCollection',
+    features: [{
+      type: 'Feature',
+      geometry: {
+        type: 'LineString',
+        coordinates: [start, end],
+      },
+      properties: {
+        __id: 0,
+        name,
+        type: 'route_preview',
+      },
+    }],
+  };
+
+  const routeDataset = processDataset(
+    name,
+    JSON.stringify(routeGeojson),
+    'geojson',
+    '#00D1FF'
+  );
+  routeDataset.id = `route-preview-${Date.now()}`;
+
+  addDatasetWithLayer(routeDataset, name, {
+    strokeColor: [0, 209, 255],
+    strokeWidth: 4,
+    opacity: 0.95,
+    blendMode: 'normal',
+  });
+};
+
 const runLocalSpatialCommand = async (
   promptText: string,
   activeBounds: [number, number, number, number],
@@ -546,6 +635,103 @@ const runLocalSpatialCommand = async (
   if (/\b(clear|reset|remove)\b/.test(lowerQ) && /\b(selection|highlight|selected|result)\b/.test(lowerQ)) {
     await executeToolCall('clearSelection', {}, activeBounds);
     return 'Cleared current selections, highlighted segments, and spatial query overlays.';
+  }
+
+  if (/\b(nearest|closest|nearby)\b/.test(lowerQ) && /\b(hospital|hospitals|clinic|healthcare)\b/.test(lowerQ)) {
+    if (!hasSelectedArea) {
+      return 'I do not see an active rectangle selection, so I need the analysis area first. Draw a rectangle or say “use current viewport” so I do not mix this up with an older place like Dehiwala.';
+    }
+
+    try {
+      const amenities = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds));
+      const hospitalRecords = amenities.records.filter((record) => {
+        const amenity = String(record.amenity || record.type || '').toLowerCase();
+        return /\b(hospital|clinic|doctors)\b/.test(amenity);
+      });
+
+      if (hospitalRecords.length === 0) {
+        return 'I checked the active rectangle and did not find OSM hospital or clinic points inside it.';
+      }
+
+      const center = getBoundsCenter(activeBounds);
+      const ranked = hospitalRecords
+        .map((record) => {
+          const geom = record.geometry as any;
+          const coords = geom?.type === 'Point' ? geom.coordinates as [number, number] : null;
+          return coords
+            ? { record, coords, distance: distanceKm(center, coords) }
+            : null;
+        })
+        .filter((item): item is { record: Record<string, any>; coords: [number, number]; distance: number } => Boolean(item))
+        .sort((a, b) => a.distance - b.distance);
+
+      if (ranked.length === 0) {
+        return 'I found healthcare amenities, but they did not include usable point coordinates.';
+      }
+
+      const nearest = ranked[0];
+      amenities.records = hospitalRecords.map((record, idx) => ({ ...record, __id: idx }));
+      amenities.name = `Nearest Hospitals (${hospitalRecords.length})`;
+      amenities.rowCount = hospitalRecords.length;
+      addDatasetWithLayer(amenities, 'Nearest Hospitals', {
+        radius: 7,
+        fillColor: [39, 166, 68],
+        strokeColor: [255, 255, 255],
+        strokeWidth: 1,
+        opacity: 0.9,
+        blendMode: 'normal',
+      });
+      addRoutePreview(center, nearest.coords, `Route Preview to ${nearest.record.name || 'Nearest Hospital'}`);
+
+      return `Using the active rectangle, the nearest healthcare point is **${nearest.record.name || 'Unnamed healthcare facility'}** (${nearest.record.amenity || 'healthcare'}), about **${nearest.distance.toFixed(2)} km** from the rectangle center. I marked the facility and drew a shortest straight-line route preview from the box center.`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OSM amenity lookup failed';
+      return `I used the active rectangle for the hospital lookup, but OSM did not return usable hospital data: ${msg}`;
+    }
+  }
+
+  if (/\b(amenity|amenities|facility|facilities|hospital|school|restaurant|clinic)\b/.test(lowerQ) &&
+      /\b(load|show|fetch|add|get|inside|selected|rectangle|box)\b/.test(lowerQ)) {
+    if (!hasSelectedArea && /\b(selected|rectangle|box|inside)\b/.test(lowerQ)) {
+      return 'I do not see an active rectangle selection. Draw the rectangle first, then I will load amenities only inside that box.';
+    }
+
+    try {
+      const ds = await fetchAndParseOSMAmenities(toOsmBounds(activeBounds));
+      addDatasetWithLayer(ds, 'OSM Amenities', {
+        radius: 5,
+        fillColor: [39, 166, 68],
+        strokeColor: [255, 255, 255],
+        strokeWidth: 1,
+        opacity: 0.9,
+        blendMode: 'normal',
+      });
+      return `Loaded **${ds.rowCount.toLocaleString()} OSM amenities** ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'}.`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OSM amenities fetch failed';
+      return `I queried OSM amenities for the active area, but no layer could be loaded: ${msg}`;
+    }
+  }
+
+  if (/\b(road|roads|street|streets|road layer)\b/.test(lowerQ) &&
+      /\b(load|show|fetch|add|get|inside|selected|rectangle|box)\b/.test(lowerQ)) {
+    if (!hasSelectedArea && /\b(selected|rectangle|box|inside)\b/.test(lowerQ)) {
+      return 'I do not see an active rectangle selection. Draw the rectangle first, then I will load roads only inside that box.';
+    }
+
+    try {
+      const ds = await fetchAndParseOSMRoads(toOsmBounds(activeBounds));
+      addDatasetWithLayer(ds, 'OSM Roads', {
+        strokeColor: [76, 139, 245],
+        strokeWidth: 2,
+        opacity: 0.85,
+        blendMode: 'normal',
+      });
+      return `Loaded **${ds.rowCount.toLocaleString()} OSM road segments** ${hasSelectedArea ? 'inside the active rectangle' : 'in the current viewport'}.`;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OSM roads fetch failed';
+      return `I queried OSM roads for the active area, but no road layer could be loaded: ${msg}`;
+    }
   }
 
   if (/\b(osm|building|buildings|3d\s*buildings?|building layer)\b/.test(lowerQ) &&
@@ -575,8 +761,12 @@ const runLocalSpatialCommand = async (
     const layer = inferSpaceSyntaxLayer(query);
     await executeToolCall('loadSampleDataset', {
       sampleId: layer === '10km' ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m'
-    }, activeBounds);
-    return `Loaded the Space Syntax ${layer === '10km' ? '10km regional' : '500m local'} layer and connected it to the layer controls.`;
+    }, activeBounds, hasSelectedArea);
+    const map = getMapInstance();
+    if (map) {
+      setSpaceSyntaxSpatialFilter(map, hasSelectedArea ? activeBounds : null, layer);
+    }
+    return `Loaded the Space Syntax ${layer === '10km' ? '10km regional' : '500m local'} layer ${hasSelectedArea ? 'filtered to the active rectangle' : 'for the full available extent'} and connected it to the layer controls.`;
   }
 
   if (/\b(style|color|colour|palette|scale|symbolize|symbolise|visuali[sz]e|paint|shade)\b/.test(lowerQ)) {
@@ -591,7 +781,7 @@ const runLocalSpatialCommand = async (
 
     const config = inferPaletteConfig(query);
     if (Object.keys(config).length > 0) {
-      await executeToolCall('styleByMetric', config, activeBounds);
+      await executeToolCall('styleByMetric', config, activeBounds, hasSelectedArea);
       return `Updated the active layer styling with ${Object.entries(config).map(([k, v]) => `${k}: ${v}`).join(', ')}.`;
     }
   }
@@ -602,10 +792,10 @@ const runLocalSpatialCommand = async (
     const metric = inferSpaceSyntaxMetric(query);
     const n = parseRequestedCount(query);
     const order = /\b(lowest|least|bottom|asc)\b/.test(lowerQ) ? 'asc' : 'desc';
-    const toolRes = await executeToolCall('get_top_segments', { metric, layer, n, order }, activeBounds);
+    const toolRes = await executeToolCall('get_top_segments', { metric, layer, n, order }, activeBounds, hasSelectedArea);
 
     if (!toolRes.success) {
-      return `I understood this as a ${layer} ${metric} segment ranking request, but the analytical segment service is unavailable: ${toolRes.error}.`;
+      return `I understood this as a **${layer} ${metric} segment ranking**${hasSelectedArea ? ' inside the active rectangle' : ''}. The local segment service did not return results for it yet: ${toolRes.error}.`;
     }
 
     const results = Array.isArray(toolRes.data) ? toolRes.data : [];
@@ -617,7 +807,7 @@ const runLocalSpatialCommand = async (
       `${idx + 1}. **Segment #${r.segment_id}** - ${r.metric}: \`${Number(r.metric_value).toFixed(3)}\``
     )).join('\n');
 
-    return `Ran a deterministic local segment query for **${metric}** on the **${layer}** network and highlighted the results on the map.\n\n${topListStr}`;
+    return `I treated “most pedestrian-friendly” as high **Integration/accessibility** plus supporting **Choice/betweenness** context. Ran a deterministic local query for **${metric}** on the **${layer}** network${hasSelectedArea ? ' inside the active rectangle' : ''} and highlighted the results.\n\n${topListStr}`;
   }
 
   if (/\b(colombo)\b/.test(lowerQ) && /\b(go|fly|zoom|center|navigate)\b/.test(lowerQ)) {
@@ -868,7 +1058,12 @@ YOUR CAPABILITIES & DATASETS:
    - Key Space Syntax Metrics: Integration (topological accessibility), Choice (angular betweenness), BtA500/10000, NQPDA500/10000.
 
 GUIDELINES FOR RESPONDING & AMBIGUITY:
-- Ambiguous Queries: Ask a brief clarifying question while running sensible tool defaults.
+- Active Rectangle Rule: If Spatial Area Selection Active is present, every spatial answer must refer to that rectangle unless the user explicitly asks for another place.
+- Ambiguous Area Rule: If chat history mentions one place but the current map has a selected rectangle, ask one brief clarification instead of assuming the old place.
+- Metric Reasoning: For pedestrian-friendly street segments, explain that Integration/NQPDA measures accessibility and Choice/BtA measures through-movement, then rank using the requested metric or Integration as the default.
+- Data Honesty: Never invent hospital names, distances, road names, or rankings that are not in current tool results or active datasets.
+- Error Handling: Do not lead with raw server/HTTP errors. State what was attempted, what area/metric was used, and the next actionable step.
+- Ambiguous Queries: Ask a brief clarifying question while running sensible local defaults only when the target area and dataset are clear.
 - General Queries: Answer questions about spatial data, map layers, spatial analytics, or general geospatial topics.
 - Tool Usage: Always execute structured tool calls for map interactions, segment queries, or viewport adjustments.
 
@@ -929,7 +1124,7 @@ Active Map Layers: ${activeLayers || 'None'}`;
             args = {};
           }
 
-          const toolResult = await executeToolCall(toolName, args, activeBounds);
+          const toolResult = await executeToolCall(toolName, args, activeBounds, Boolean(selectedBbox));
 
           const toolMessages = [
             ...messages,
@@ -974,7 +1169,6 @@ Active Map Layers: ${activeLayers || 'None'}`;
 
       addChatMessage('model', modelResponseText);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to query AI assistant';
       const lowerQ = promptText.toLowerCase();
       let fallbackText = '';
 
@@ -990,7 +1184,7 @@ Active Map Layers: ${activeLayers || 'None'}`;
         const n = matchNum ? parseInt(matchNum[1], 10) : 10;
 
         try {
-          const toolRes = await executeToolCall('get_top_segments', { metric, layer, n, order: 'desc' }, activeBounds);
+          const toolRes = await executeToolCall('get_top_segments', { metric, layer, n, order: 'desc' }, activeBounds, Boolean(selectedBbox));
           const results = toolRes.data || [];
           const topListStr = results.slice(0, 5).map((r: any, idx: number) => (
             `${idx + 1}. **Segment #${r.segment_id}** — Metric Value: \`${Number(r.metric_value).toFixed(2)}\``
@@ -1003,23 +1197,29 @@ ${topListStr || 'Top segments highlighted on map.'}
 *(Highlighted in bright pink on vector map engine; camera auto-adjusted to bounds)*`;
         } catch {
           // Fallback dataset load
-          loadSampleDataset(is10k ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m').catch(() => {});
+          loadSampleDataset(
+            is10k ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m',
+            selectedBbox ? { bounds: activeBounds } : undefined
+          ).catch(() => {});
         }
       } else if (lowerQ.includes('3d') || lowerQ.includes('extrude')) {
-        executeToolCall('toggle3D', { enable: true, pitch: 55 }, activeBounds).catch(() => {});
+        executeToolCall('toggle3D', { enable: true, pitch: 55 }, activeBounds, Boolean(selectedBbox)).catch(() => {});
         fallbackText = `Enabled **3D viewport perspective** and extruded building geometries on the map engine.`;
       } else if (lowerQ.includes('500m') || lowerQ.includes('local') || lowerQ.includes('accessib') || lowerQ.includes('walkability') || lowerQ.includes('space syntax') || lowerQ.includes('layer') || lowerQ.includes('load')) {
         const is10k = lowerQ.includes('10k') || lowerQ.includes('regional');
-        loadSampleDataset(is10k ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m').catch(() => {});
-        fallbackText = `Loaded the **Space Syntax ${is10k ? '10km Regional Corridor' : '500m Local Accessibility'} Network** directly into your vector map view.`;
+        loadSampleDataset(
+          is10k ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m',
+          selectedBbox ? { bounds: activeBounds } : undefined
+        ).catch(() => {});
+        fallbackText = `Loaded the **Space Syntax ${is10k ? '10km Regional Corridor' : '500m Local Accessibility'} Network**${selectedBbox ? ' filtered to the active rectangle' : ''} directly into your vector map view.`;
       }
 
       if (fallbackText) {
         addChatMessage('model', fallbackText);
         toast.info('Query processed via local DuckDB spatial engine');
       } else {
-        toast.error(`Spatial AI Service: ${msg}`);
-        addChatMessage('model', `I cannot reach the remote AI endpoint right now (${msg}), but you can run segment queries and map controls directly using sample dataset buttons or tool menus.`);
+        toast.error('Spatial AI service could not complete that request');
+        addChatMessage('model', `I could not complete that open-ended AI request through the remote model. The local map tools are still available: draw or keep the active rectangle, then ask for a specific layer, metric ranking, amenities, buildings, roads, or nearest hospitals.`);
       }
     } finally {
       setChatLoading(false);
@@ -1225,6 +1425,16 @@ ${topListStr || 'Top segments highlighted on map.'}
       {/* Input Bar */}
       <form onSubmit={handleSend} className="pt-2 pb-2 shrink-0 px-3 bg-bg-secondary border-t border-white/[0.04]">
         <div className="max-w-[720px] mx-auto w-full">
+          {selectedBbox && (
+            <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold text-[#C8A46A]">
+              <span className="rounded-[5px] border border-[#C8A46A]/35 bg-[#C8A46A]/10 px-2 py-0.5">
+                Rectangle area active
+              </span>
+              <span className="text-text-tertiary font-mono">
+                W {selectedBbox[0].toFixed(4)} S {selectedBbox[1].toFixed(4)} E {selectedBbox[2].toFixed(4)} N {selectedBbox[3].toFixed(4)}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-2 bg-[#202020] px-4 py-3 rounded-2xl border border-white/[0.08] focus-within:border-[#C8A46A]/60 transition-colors shadow-lg">
             <input
               type="text"

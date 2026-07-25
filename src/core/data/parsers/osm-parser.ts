@@ -304,3 +304,75 @@ export async function fetchAndParseOSMAmenities(
   processed.id = `osm-amenities-${Date.now()}`;
   return processed;
 }
+
+/**
+ * Queries OSM Overpass API for road centerlines inside bounds.
+ */
+export async function fetchAndParseOSMRoads(
+  bounds: [number, number, number, number]
+): Promise<ProcessedDataset> {
+  const quadrants = splitBoundingBox(bounds);
+  const waysMap = new Map<number, OSMWay>();
+
+  const results = await Promise.allSettled(
+    quadrants.map(async ([s, w, n, e]) => {
+      const query = `[out:json][timeout:25];way["highway"](${s},${w},${n},${e});out tags geom;`;
+      const data = await queryOverpassMirror(query);
+      return data.elements || [];
+    })
+  );
+
+  for (const res of results) {
+    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+      for (const el of res.value) {
+        if (el.type === 'way' && el.id && !waysMap.has(el.id)) {
+          waysMap.set(el.id, el);
+        }
+      }
+    }
+  }
+
+  const features = Array.from(waysMap.values())
+    .map((way, idx) => {
+      const coords = (way.geometry || [])
+        .filter((point) => typeof point.lon === 'number' && typeof point.lat === 'number')
+        .map((point) => [point.lon, point.lat]);
+
+      if (coords.length < 2) return null;
+
+      return {
+        type: 'Feature' as const,
+        geometry: {
+          type: 'LineString' as const,
+          coordinates: coords,
+        },
+        properties: {
+          __id: idx,
+          osm_id: way.id,
+          name: way.tags?.name || `OSM Road ${way.id}`,
+          highway: way.tags?.highway || 'road',
+          type: way.tags?.highway || 'road',
+        },
+      };
+    })
+    .filter((feature): feature is NonNullable<typeof feature> => Boolean(feature));
+
+  if (features.length === 0) {
+    throw new Error('No OSM roads found inside the selected area.');
+  }
+
+  const rawContent = JSON.stringify({
+    type: 'FeatureCollection',
+    features,
+  });
+
+  const processed = processDataset(
+    `OSM Roads (${features.length} segments)`,
+    rawContent,
+    'geojson',
+    '#4C8BF5'
+  );
+
+  processed.id = `osm-roads-${Date.now()}`;
+  return processed;
+}

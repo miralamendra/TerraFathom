@@ -12,6 +12,9 @@ const assetReachabilityCache = new Map<string, Promise<boolean>>();
 const pmtilesCandidateCache = new Map<string, Promise<{ url: string; sourceLayer: string } | null>>();
 const geojsonCache = new Map<string, Promise<any | null>>();
 const sourceLayerBySourceId = new Map<string, string | undefined>();
+const selectedFeatureByScale = new Map<SpaceSyntaxScale, number | string>();
+const spatialFilterByScale = new Map<SpaceSyntaxScale, any | null>();
+const animationFilterByScale = new Map<SpaceSyntaxScale, any | null>();
 
 const SPACE_SYNTAX_PERCENTILE_STOPS: Record<SpaceSyntaxScale, Record<string, number[]>> = {
   '500m': {
@@ -328,6 +331,7 @@ function buildZoomExpression(
 
 function buildLineWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number, highlightedWidth: number) {
   const highlightedExpr: any = ['boolean', ['feature-state', 'highlighted'], false];
+  const selectedExpr: any = ['boolean', ['feature-state', 'selected'], false];
 
   return [
     'interpolate',
@@ -335,7 +339,7 @@ function buildLineWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number, 
     ['zoom'],
     ...LINE_WIDTH_STOPS[scale].flatMap(([zoom, width]) => [
       zoom,
-      ['case', highlightedExpr, highlightedWidth, Math.max(0.08, width * strokeWidth)],
+      ['case', selectedExpr, highlightedWidth * 1.08, highlightedExpr, highlightedWidth, Math.max(0.08, width * strokeWidth)],
     ]),
   ];
 }
@@ -428,7 +432,7 @@ export function buildColorRampExpression(
 
 export function loadSpaceSyntaxPMTilesLayer(
   map: maplibregl.Map,
-  metric: SpaceSyntaxMetric = 'BtA500_norm',
+  metric: SpaceSyntaxMetric = 'BtA500',
   configOverrides?: Partial<LayerConfig>,
   scale: SpaceSyntaxScale = '500m'
 ): void {
@@ -459,6 +463,7 @@ export function loadSpaceSyntaxPMTilesLayer(
 
       const casingLayerId = `${layerId}-casing`;
       const highlightedExpr: any = ['boolean', ['feature-state', 'highlighted'], false];
+      const selectedExpr: any = ['boolean', ['feature-state', 'selected'], false];
       const sortField = normalizeMetricKey(colorField, scale);
       const lineSortKey: any = [
         'coalesce',
@@ -519,6 +524,8 @@ export function loadSpaceSyntaxPMTilesLayer(
           'line-width': lineWidthExpression as any,
           'line-color': [
             'case',
+            selectedExpr,
+            '#00d1ff',
             highlightedExpr,
             '#ff0055',
             colorRamp as any
@@ -580,7 +587,7 @@ export function loadSpaceSyntaxPMTilesLayer(
       await addSpaceSyntaxSource(
         'segments-10km-source',
         'segments-10km-layer',
-        [],
+        ['data/segments_10km.pmtiles', 'data/space-syntax-10k.pmtiles'],
         ['data/10km.geojson.gz', 'data/10km.geojson'],
         0,
         24,
@@ -589,7 +596,7 @@ export function loadSpaceSyntaxPMTilesLayer(
       await addSpaceSyntaxSource(
         'segments-500m-source',
         'segments-500m-layer',
-        [],
+        ['data/segments_500m.pmtiles', 'data/space-syntax-500.pmtiles'],
         ['data/500.geojson.gz', 'data/500.geojson'],
         0,
         24,
@@ -602,6 +609,114 @@ export function loadSpaceSyntaxPMTilesLayer(
   } else {
     map.once('style.load', () => void applyLayer());
   }
+}
+
+function getLayerIdsForScale(scale: SpaceSyntaxScale): string[] {
+  const main = scale === '10km' ? 'segments-10km-layer' : 'segments-500m-layer';
+  return [`${main}-casing`, main];
+}
+
+function getFeatureStateTarget(scale: SpaceSyntaxScale, id: number | string): any {
+  const sourceId = scale === '10km' ? 'segments-10km-source' : 'segments-500m-source';
+  const sourceLayer = sourceLayerBySourceId.get(sourceId);
+  return sourceLayer ? { source: sourceId, sourceLayer, id } : { source: sourceId, id };
+}
+
+function applyCombinedFilter(map: maplibregl.Map, scale: SpaceSyntaxScale): void {
+  const parts = [spatialFilterByScale.get(scale), animationFilterByScale.get(scale)].filter(Boolean);
+  const filter = parts.length > 1 ? ['all', ...parts] : (parts[0] ?? null);
+
+  getLayerIdsForScale(scale).forEach((layerId) => {
+    if (map.getLayer(layerId)) {
+      try {
+        map.setFilter(layerId, filter as any);
+      } catch (err) {
+        console.warn(`[SpaceSyntax] Unable to apply filter to ${layerId}:`, err);
+      }
+    }
+  });
+}
+
+export function setSelectedSpaceSyntaxSegment(
+  map: maplibregl.Map,
+  scale: SpaceSyntaxScale,
+  segmentId: number | string | null
+): void {
+  if (!map) return;
+
+  const previous = selectedFeatureByScale.get(scale);
+  if (previous !== undefined) {
+    try {
+      map.setFeatureState(getFeatureStateTarget(scale, previous), { selected: false });
+    } catch {
+      // Selected tile may no longer be loaded.
+    }
+    selectedFeatureByScale.delete(scale);
+  }
+
+  if (segmentId === null || segmentId === undefined) return;
+
+  try {
+    map.setFeatureState(getFeatureStateTarget(scale, segmentId), { selected: true });
+    selectedFeatureByScale.set(scale, segmentId);
+  } catch {
+    // Ignore when selected feature is outside loaded tiles.
+  }
+}
+
+export function setSpaceSyntaxSpatialFilter(
+  map: maplibregl.Map,
+  bounds: [number, number, number, number] | null,
+  scale?: SpaceSyntaxScale
+): void {
+  if (!map) return;
+  const scales: SpaceSyntaxScale[] = scale ? [scale] : ['500m', '10km'];
+
+  scales.forEach((targetScale) => {
+    if (!bounds) {
+      spatialFilterByScale.set(targetScale, null);
+    } else {
+      const [west, south, east, north] = bounds;
+      spatialFilterByScale.set(targetScale, [
+        'within',
+        {
+          type: 'Polygon',
+          coordinates: [[
+            [west, south],
+            [east, south],
+            [east, north],
+            [west, north],
+            [west, south],
+          ]],
+        },
+      ]);
+    }
+    applyCombinedFilter(map, targetScale);
+  });
+}
+
+export function setSpaceSyntaxAnimationFilter(
+  map: maplibregl.Map,
+  field: string | null,
+  currentTime: number,
+  windowSize: number,
+  scale?: SpaceSyntaxScale
+): void {
+  if (!map) return;
+  const scales: SpaceSyntaxScale[] = scale ? [scale] : ['500m', '10km'];
+
+  scales.forEach((targetScale) => {
+    if (!field) {
+      animationFilterByScale.set(targetScale, null);
+    } else {
+      const valueExpr: any = ['to-number', ['get', field]];
+      animationFilterByScale.set(targetScale, windowSize > 0
+        ? ['all', ['>=', valueExpr, currentTime - windowSize], ['<=', valueExpr, currentTime]]
+        : ['<=', valueExpr, currentTime]
+      );
+    }
+    applyCombinedFilter(map, targetScale);
+  });
 }
 
 export function clearAIHighlightResults(map: maplibregl.Map): void {
@@ -792,6 +907,8 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
       );
       map.setPaintProperty(layerId, 'line-color', [
         'case',
+        ['boolean', ['feature-state', 'selected'], false],
+        '#00d1ff',
         ['boolean', ['feature-state', 'highlighted'], false],
         '#ff0055',
         ramp as any
@@ -800,11 +917,19 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
   });
 }
 
-export function unloadSpaceSyntaxPMTilesLayer(map: maplibregl.Map): void {
+export function unloadSpaceSyntaxPMTilesLayer(map: maplibregl.Map, scale?: SpaceSyntaxScale): void {
   if (!map) return;
 
-  const layers = ['segments-500m-layer', 'segments-500m-layer-casing', 'segments-10km-layer', 'segments-10km-layer-casing'];
-  const sources = ['segments-500m-source', 'segments-10km-source'];
+  const layers = scale === '500m'
+    ? ['segments-500m-layer', 'segments-500m-layer-casing']
+    : scale === '10km'
+      ? ['segments-10km-layer', 'segments-10km-layer-casing']
+      : ['segments-500m-layer', 'segments-500m-layer-casing', 'segments-10km-layer', 'segments-10km-layer-casing'];
+  const sources = scale === '500m'
+    ? ['segments-500m-source']
+    : scale === '10km'
+      ? ['segments-10km-source']
+      : ['segments-500m-source', 'segments-10km-source'];
 
   layers.forEach(l => {
     if (map.getLayer(l)) map.removeLayer(l);

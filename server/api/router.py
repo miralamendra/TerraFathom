@@ -708,6 +708,7 @@ async def query_segments(body: SegmentQueryRequest) -> SegmentQueryResponse:
             layer=body.layer,
             n=body.n,
             order=body.order,
+            bbox=body.bbox.model_dump() if body.bbox else None,
         )
         return SegmentQueryResponse(
             success=True,
@@ -727,4 +728,3 @@ async def query_segments(body: SegmentQueryRequest) -> SegmentQueryResponse:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Segment query failed: {str(e)}")
-

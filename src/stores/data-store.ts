@@ -79,7 +79,7 @@ export const useDataStore = create<DataState>((set, get) => ({
 
     const map = getMapInstance();
     if (map && id.includes('space-syntax')) {
-      unloadSpaceSyntaxPMTilesLayer(map);
+      unloadSpaceSyntaxPMTilesLayer(map, id.includes('10km') ? '10km' : '500m');
     }
 
     set((state) => {

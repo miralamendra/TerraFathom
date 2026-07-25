@@ -164,7 +164,10 @@ function normalizeSpaceSyntaxRecord(record: Record<string, any>, is500: boolean)
   return next;
 }
 
-export async function loadSampleDataset(sampleId: string): Promise<void> {
+export async function loadSampleDataset(
+  sampleId: string,
+  options?: { bounds?: [number, number, number, number] | null }
+): Promise<void> {
   const sample = SAMPLE_DATASETS.find((s) => s.id === sampleId);
   if (!sample) {
     throw new Error(`Sample dataset ${sampleId} not found`);
@@ -176,12 +179,12 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
     // High-performance vector path for bundled Space Syntax networks.
     if (sampleId.includes('space-syntax')) {
       const is500 = sampleId.includes('500m');
-      const metric = is500 ? 'BtA500_norm' : 'BtA10000_norm';
+      const metric = is500 ? 'BtA500' : 'BtA10000';
       
       const tryLoadLayer = (attempts = 0) => {
         const map = getMapInstance();
         if (map) {
-          loadSpaceSyntaxPMTilesLayer(map, metric, undefined, is500 ? '500m' : '10km');
+          loadSpaceSyntaxPMTilesLayer(map, metric, { colorScale: 'quantile' }, is500 ? '500m' : '10km');
         } else if (attempts < 10) {
           setTimeout(() => tryLoadLayer(attempts + 1), 150);
         }
@@ -214,7 +217,7 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
         format: 'geojson',
         fields: scientificFields,
         records: sampleRecords,
-        bounds: [79.8175, 6.3245, 80.3564, 7.3302],
+        bounds: options?.bounds ?? [79.8175, 6.3245, 80.3564, 7.3302],
         rowCount,
         isPMTiles: true,
       };
@@ -231,11 +234,20 @@ export async function loadSampleDataset(sampleId: string): Promise<void> {
         colorScale: 'quantile'
       });
 
-      useMapStore.getState().animateViewport({
-        latitude: 6.9271,
-        longitude: 79.8658,
-        zoom: is500 ? 13.5 : 11.5,
-      }, 1500);
+      if (options?.bounds) {
+        const [west, south, east, north] = options.bounds;
+        useMapStore.getState().animateViewport({
+          latitude: (south + north) / 2,
+          longitude: (west + east) / 2,
+          zoom: is500 ? 14 : 12.5,
+        }, 1500);
+      } else {
+        useMapStore.getState().animateViewport({
+          latitude: 6.9271,
+          longitude: 79.8658,
+          zoom: is500 ? 13.5 : 11.5,
+        }, 1500);
+      }
 
       toast.success(`Loaded ${sample.name}`, { id: toastId });
       return;

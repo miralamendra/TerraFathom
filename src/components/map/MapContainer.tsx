@@ -10,7 +10,15 @@ import { useMapTooltip } from '@/hooks/use-map-tooltip';
 import { toast } from 'sonner';
 
 import { setMapInstance } from '@/core/map/map-instance';
-import { registerPMTilesProtocol, prefetchSpaceSyntaxDatasets } from '@/services/space-syntax-pmtiles';
+import {
+  prefetchSpaceSyntaxDatasets,
+  registerPMTilesProtocol,
+  setSelectedSpaceSyntaxSegment,
+  setSpaceSyntaxAnimationFilter,
+  type SpaceSyntaxScale
+} from '@/services/space-syntax-pmtiles';
+import { useLayerStore } from '@/stores/layer-store';
+import { useAnimationStore } from '@/stores/animation-store';
 
 // Register PMTiles protocol once using documented API and start background dataset prefetch
 registerPMTilesProtocol();
@@ -89,6 +97,92 @@ export function MapContainer() {
 
   const setHoverInfo = useMapTooltip((s) => s.setHoverInfo);
   const setSelectedRowIndex = useUIStore((s) => s.setSelectedRowIndex);
+  const selectedDatasetId = useDataStore((s) => s.selectedDatasetId);
+  const animationField = useAnimationStore((s) => s.timeField);
+  const animationTime = useAnimationStore((s) => s.currentTime);
+  const animationWindow = useAnimationStore((s) => s.windowSize);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (selectedDatasetId?.includes('space-syntax')) {
+      setSpaceSyntaxAnimationFilter(
+        map,
+        animationField,
+        animationTime,
+        animationWindow,
+        selectedDatasetId.includes('10km') ? '10km' : '500m'
+      );
+    } else {
+      setSpaceSyntaxAnimationFilter(map, null, 0, 0);
+    }
+  }, [selectedDatasetId, animationField, animationTime, animationWindow]);
+
+  const selectLayerDatasetForFeature = (layerId: string, rowId: number) => {
+    const layer = useLayerStore.getState().layers.find((l) => l.id === layerId);
+    if (!layer) return;
+    useLayerStore.getState().selectLayer(layer.id);
+    useDataStore.setState({ selectedDatasetId: layer.datasetId });
+    useUIStore.getState().setSelectedDatasetId(layer.datasetId);
+    setSelectedRowIndex(rowId);
+    useUIStore.setState({ bottomDrawerOpen: true });
+  };
+
+  const selectSpaceSyntaxFeature = (scale: SpaceSyntaxScale, props: Record<string, any>) => {
+    const rawId = props.segment_id ?? props.ID ?? props.id;
+    if (rawId === undefined || rawId === null) return false;
+
+    const rowId = Number(rawId);
+    const datasetId = scale === '10km' ? 'sample-space-syntax-10km' : 'sample-space-syntax-500m';
+    const map = mapRef.current;
+    if (map) {
+      setSelectedSpaceSyntaxSegment(map, scale, rawId);
+    }
+
+    useDataStore.setState((state) => {
+      const dataset = state.datasets[datasetId];
+      if (!dataset) return state;
+
+      const exists = dataset.records.some((record) => {
+        const recordId = Number(record.__id ?? record.segment_id ?? record.id);
+        return Number.isFinite(rowId) && recordId === rowId;
+      });
+      if (exists) return state;
+
+      return {
+        datasets: {
+          ...state.datasets,
+          [datasetId]: {
+            ...dataset,
+            records: [
+              { ...props, __id: rowId, segment_id: rawId },
+              ...dataset.records,
+            ],
+          },
+        },
+      };
+    });
+
+    useDataStore.setState({ selectedDatasetId: datasetId });
+    useUIStore.getState().setSelectedDatasetId(datasetId);
+    setSelectedRowIndex(rowId);
+    useUIStore.setState({ bottomDrawerOpen: true });
+
+    const metricVal = props.choice_500m_norm ?? props.choice_10k_norm ?? props.choice_norm ?? props.integration_norm ?? props.BtA500 ?? props.BtA10000 ?? 0;
+    toast.success(`Selected road segment #${rawId} (${Number(metricVal).toFixed(3)})`);
+    return true;
+  };
+
+  const clearPickedFeature = () => {
+    const map = mapRef.current;
+    if (map) {
+      setSelectedSpaceSyntaxSegment(map, '500m', null);
+      setSelectedSpaceSyntaxSegment(map, '10km', null);
+    }
+    setSelectedRowIndex(null);
+    setHoverInfo(null);
+  };
 
   const handleClick = (info: any) => {
     if (selectionMode === 'point' && info.coordinate) {
@@ -102,11 +196,31 @@ export function MapContainer() {
       const record = info.object.properties ? info.object.properties : info.object;
       const rowId = record.__id;
       if (typeof rowId === 'number') {
+        const rawLayer = info.layer as { id?: string } | undefined;
+        if (rawLayer?.id) {
+          selectLayerDatasetForFeature(rawLayer.id, rowId);
+        }
         setSelectedRowIndex(rowId);
         // Force the bottom drawer to open if closed to view the highlighted row
         useUIStore.setState({ bottomDrawerOpen: true });
       }
+      return;
     }
+
+    const map = mapRef.current;
+    if (map && typeof info.x === 'number' && typeof info.y === 'number') {
+      const syntaxLayers = ['segments-500m-layer', 'segments-10km-layer'].filter((id) => map.getLayer(id));
+      const features = syntaxLayers.length > 0
+        ? map.queryRenderedFeatures([info.x, info.y], { layers: syntaxLayers })
+        : [];
+      const feature = features[0];
+      if (feature) {
+        const scale: SpaceSyntaxScale = feature.layer.id.includes('10km') ? '10km' : '500m';
+        if (selectSpaceSyntaxFeature(scale, feature.properties || {})) return;
+      }
+    }
+
+    clearPickedFeature();
   };
 
   // 1. Initialize MapLibre
@@ -137,9 +251,8 @@ export function MapContainer() {
         const props = feat.properties || {};
         const rowId = typeof props.__id === 'number' ? props.__id : (props.segment_id ?? props.ID ?? props.id);
         if (rowId !== undefined) {
-          useUIStore.setState({ selectedRowIndex: Number(rowId), bottomDrawerOpen: true });
-          const metricVal = props.choice_500m_norm ?? props.choice_10k_norm ?? props.choice_norm ?? props.integration_norm ?? props.BtA500_norm ?? props.BtA10000_norm ?? 0;
-          toast.success(`Selected Road Segment #${rowId} (Normalized Metric: ${Number(metricVal).toFixed(3)})`);
+          const scale: SpaceSyntaxScale = feat.layer.id.includes('10km') ? '10km' : '500m';
+          selectSpaceSyntaxFeature(scale, props);
         }
       }
     };

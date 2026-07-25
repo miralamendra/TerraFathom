@@ -112,6 +112,7 @@ class SegmentQueryService:
         layer: str = "500m",
         n: int = 5,
         order: str = "desc",
+        bbox: Optional[Dict[str, float]] = None,
     ) -> List[Dict[str, Any]]:
         self._ensure_initialized()
 
@@ -149,10 +150,27 @@ class SegmentQueryService:
             else:
                 raise ValueError(f"Metric '{metric}' not found in layer. Available columns: {cols}")
 
+        bbox_where = ""
+        if bbox:
+            west = float(bbox["west"])
+            south = float(bbox["south"])
+            east = float(bbox["east"])
+            north = float(bbox["north"])
+            if east <= west or north <= south:
+                raise ValueError("Invalid bbox. Expected west < east and south < north.")
+            envelope_wkt = (
+                f"POLYGON(({west} {south}, {east} {south}, {east} {north}, "
+                f"{west} {north}, {west} {south}))"
+            )
+            bbox_where = f"""
+                AND ST_Intersects(geom, ST_GeomFromText('{envelope_wkt}'))
+            """
+
         query = f"""
             SELECT segment_id, {column_name} AS metric_value, ST_AsGeoJSON(geom) AS geometry
             FROM {table_name}
             WHERE {column_name} IS NOT NULL
+            {bbox_where}
             ORDER BY {column_name} {order_sql}
             LIMIT {limit_n}
         """
@@ -165,6 +183,7 @@ class SegmentQueryService:
                 SELECT segment_id, {column_name} AS metric_value
                 FROM {table_name}
                 WHERE {column_name} IS NOT NULL
+                {bbox_where}
                 ORDER BY {column_name} {order_sql}
                 LIMIT {limit_n}
             """

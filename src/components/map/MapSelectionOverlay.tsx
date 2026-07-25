@@ -73,6 +73,7 @@ export function MapSelectionOverlay() {
       
       // Load into store
       addDataset(dataset);
+      useLayerStore.getState().removeLayersForDataset(dataset.id);
       
       // Auto-create extruded 3D GeoJSON layer
       addLayer(dataset.id, 'geojson', 'OSM 3D Buildings', {

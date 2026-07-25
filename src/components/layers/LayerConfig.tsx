@@ -86,6 +86,7 @@ export function LayerConfig() {
   const hasRadiusSettings = ['scatterplot', 'hexagon', 'heatmap'].includes(layer.type);
   const hasStrokeSettings = ['geojson', 'arc'].includes(layer.type);
   const hasElevationSettings = ['hexagon', 'geojson'].includes(layer.type);
+  const isSpaceSyntaxLayer = layer.datasetId.includes('space-syntax');
 
   return (
     <div className="flex flex-col gap-4 font-sans text-xs">
@@ -211,7 +212,7 @@ export function LayerConfig() {
                       updateConfig(layer.id, {
                         colorField: field,
                         colorMode: 'mapped',
-                        colorScale: fType === 'string' || fType === 'boolean' ? 'ordinal' : 'linear',
+                        colorScale: fType === 'string' || fType === 'boolean' ? 'ordinal' : (isSpaceSyntaxLayer ? 'quantile' : 'linear'),
                       });
                     } else {
                       updateConfig(layer.id, {
@@ -264,10 +265,14 @@ export function LayerConfig() {
                     <label className="text-[11px] text-text-tertiary font-medium">Color Scale Mode</label>
                     <Select
                       options={[
-                        { value: 'linear', label: 'Linear Scale' },
-                        { value: 'quantize', label: 'Quantized buckets' },
+                        ...(isSpaceSyntaxLayer
+                          ? [{ value: 'quantile', label: 'Quantile buckets' }]
+                          : [
+                              { value: 'linear', label: 'Linear Scale' },
+                              { value: 'quantize', label: 'Quantized buckets' },
+                            ]),
                       ]}
-                      value={config.colorScale || 'linear'}
+                      value={isSpaceSyntaxLayer ? 'quantile' : (config.colorScale || 'linear')}
                       onChange={(e) => updateConfig(layer.id, { colorScale: e.target.value as any })}
                     />
                   </div>

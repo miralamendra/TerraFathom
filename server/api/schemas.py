@@ -195,6 +195,7 @@ class SegmentQueryRequest(BaseModel):
     layer: str = "500m"
     n: int = 5
     order: str = "desc"
+    bbox: BBoxSchema | None = None
 
 
 class SegmentQueryResultItem(BaseModel):
@@ -209,5 +210,4 @@ class SegmentQueryResponse(BaseModel):
     layer: str
     metric: str
     results: list[SegmentQueryResultItem]
-
 
