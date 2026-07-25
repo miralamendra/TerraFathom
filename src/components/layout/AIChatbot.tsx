@@ -176,9 +176,9 @@ const normalizePaletteId = (paletteId?: string): string | undefined => {
 const normalizeMetricFieldId = (fieldId?: string): string | undefined => {
   if (!fieldId) return undefined;
   const lower = fieldId.toLowerCase();
-  if (lower === 'bta500' || lower === 'choice_500m') return 'BtA500';
-  if (lower === 'bta10000' || lower === 'choice_10k') return 'BtA10000';
-  if (lower === 'choice') return 'BtA500';
+  if (lower === 'bta500' || lower === 'choice_500m') return 'BtA500_norm';
+  if (lower === 'bta10000' || lower === 'choice_10k') return 'BtA10000_norm';
+  if (lower === 'choice') return 'BtA500_norm';
   if (lower === 'nqpda500' || lower === 'integration_500m') return 'NQPDA500_norm';
   if (lower === 'nqpda10000' || lower === 'integration_10k') return 'NQPDA10000_norm';
   if (lower === 'integration') return 'integration_norm';
@@ -414,7 +414,7 @@ const inferPaletteConfig = (query: string): Record<string, string> => {
   if (/\b(quantize|stepped|bins?)\b/i.test(query)) config.colorScale = 'quantize';
   if (/\b(quantile)\b/i.test(query)) config.colorScale = 'quantile';
   if (/\b(choice|betweenness|bta)\b/i.test(query)) {
-    config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000' : 'BtA500';
+    config.colorField = inferSpaceSyntaxLayer(query) === '10km' ? 'BtA10000_norm' : 'BtA500_norm';
     config.colorScale = 'quantile';
   }
   if (/\b(integration|accessibility|walkability)\b/i.test(query)) config.colorField = 'integration_norm';
@@ -576,6 +576,17 @@ const distanceKm = (from: [number, number], to: [number, number]): number => {
   return 2 * r * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
+const expandBoundsForRoute = (
+  from: [number, number],
+  to: [number, number],
+  padding = 0.006
+): [number, number, number, number] => [
+  Math.min(from[0], to[0]) - padding,
+  Math.min(from[1], to[1]) - padding,
+  Math.max(from[0], to[0]) + padding,
+  Math.max(from[1], to[1]) + padding,
+];
+
 const addDatasetWithLayer = (
   dataset: ProcessedDataset,
   layerName: string,
@@ -587,9 +598,8 @@ const addDatasetWithLayer = (
   useUIStore.getState().setSelectedDatasetId(dataset.id);
 };
 
-const addRoutePreview = (
-  start: [number, number],
-  end: [number, number],
+const addRouteLine = (
+  coordinates: [number, number][],
   name: string
 ) => {
   const routeGeojson = {
@@ -598,7 +608,7 @@ const addRoutePreview = (
       type: 'Feature',
       geometry: {
         type: 'LineString',
-        coordinates: [start, end],
+        coordinates,
       },
       properties: {
         __id: 0,
@@ -624,6 +634,125 @@ const addRoutePreview = (
   });
 };
 
+const addRoutePreview = (
+  start: [number, number],
+  end: [number, number],
+  name: string
+) => addRouteLine([start, end], name);
+
+const inferKnownDestination = (query: string): { name: string; coords: [number, number] } | null => {
+  if (/\b(pettah|petta|fort)\b/i.test(query) && /\b(rail|station|railway)\b/i.test(query)) {
+    return {
+      name: 'Colombo Fort Railway Station',
+      coords: [79.8500, 6.9344],
+    };
+  }
+  return null;
+};
+
+const buildShortestRoadPath = (
+  roads: ProcessedDataset,
+  start: [number, number],
+  end: [number, number]
+): { coordinates: [number, number][]; distanceKm: number } | null => {
+  type Edge = { to: string; distance: number };
+  const graph = new Map<string, Edge[]>();
+  const coordsByKey = new Map<string, [number, number]>();
+  const keyForCoord = (coord: [number, number]) => `${coord[0].toFixed(5)},${coord[1].toFixed(5)}`;
+
+  const addNode = (coord: [number, number]) => {
+    const key = keyForCoord(coord);
+    coordsByKey.set(key, coord);
+    if (!graph.has(key)) graph.set(key, []);
+    return key;
+  };
+
+  for (const record of roads.records) {
+    const geom = record.geometry as any;
+    if (!geom || geom.type !== 'LineString' || !Array.isArray(geom.coordinates)) continue;
+
+    const coords = geom.coordinates as [number, number][];
+    for (let i = 1; i < coords.length; i++) {
+      const a = coords[i - 1];
+      const b = coords[i];
+      if (!Array.isArray(a) || !Array.isArray(b)) continue;
+
+      const aKey = addNode(a);
+      const bKey = addNode(b);
+      const edgeDistance = distanceKm(a, b);
+      graph.get(aKey)!.push({ to: bKey, distance: edgeDistance });
+      graph.get(bKey)!.push({ to: aKey, distance: edgeDistance });
+    }
+  }
+
+  if (graph.size === 0) return null;
+
+  const nearestNode = (coord: [number, number]) => {
+    let bestKey = '';
+    let bestDistance = Infinity;
+    coordsByKey.forEach((candidate, key) => {
+      const d = distanceKm(coord, candidate);
+      if (d < bestDistance) {
+        bestDistance = d;
+        bestKey = key;
+      }
+    });
+    return bestKey;
+  };
+
+  const startKey = nearestNode(start);
+  const endKey = nearestNode(end);
+  if (!startKey || !endKey) return null;
+
+  const distances = new Map<string, number>([[startKey, 0]]);
+  const previous = new Map<string, string>();
+  const visited = new Set<string>();
+
+  while (visited.size < graph.size) {
+    let current = '';
+    let currentDistance = Infinity;
+    distances.forEach((value, key) => {
+      if (!visited.has(key) && value < currentDistance) {
+        current = key;
+        currentDistance = value;
+      }
+    });
+
+    if (!current || current === endKey) break;
+    visited.add(current);
+
+    for (const edge of graph.get(current) || []) {
+      const nextDistance = currentDistance + edge.distance;
+      if (nextDistance < (distances.get(edge.to) ?? Infinity)) {
+        distances.set(edge.to, nextDistance);
+        previous.set(edge.to, current);
+      }
+    }
+  }
+
+  if (!distances.has(endKey)) return null;
+
+  const pathKeys: string[] = [];
+  let cursor = endKey;
+  while (cursor) {
+    pathKeys.push(cursor);
+    if (cursor === startKey) break;
+    const next = previous.get(cursor);
+    if (!next) return null;
+    cursor = next;
+  }
+
+  const snappedPath = pathKeys
+    .reverse()
+    .map((key) => coordsByKey.get(key))
+    .filter((coord): coord is [number, number] => Boolean(coord));
+
+  return {
+    coordinates: [start, ...snappedPath, end],
+    distanceKm: distances.get(endKey)! + distanceKm(start, coordsByKey.get(startKey)!) + distanceKm(end, coordsByKey.get(endKey)!),
+  };
+};
+
 const runLocalSpatialCommand = async (
   promptText: string,
   activeBounds: [number, number, number, number],
@@ -635,6 +764,45 @@ const runLocalSpatialCommand = async (
   if (/\b(clear|reset|remove)\b/.test(lowerQ) && /\b(selection|highlight|selected|result)\b/.test(lowerQ)) {
     await executeToolCall('clearSelection', {}, activeBounds);
     return 'Cleared current selections, highlighted segments, and spatial query overlays.';
+  }
+
+  if (/\b(shortest|shotest|short|route|roat|path|directions?)\b/.test(lowerQ)) {
+    if (!hasSelectedArea) {
+      return 'I need an active rectangle first, so I can start the route from that selected area instead of an older map context.';
+    }
+
+    const destination = inferKnownDestination(query);
+    if (!destination) {
+      return 'I can route from the active rectangle, but I need a destination I can locate. Try “shortest route to Colombo Fort Railway Station” or another named place.';
+    }
+
+    const start = getBoundsCenter(activeBounds);
+    const routeBounds = expandBoundsForRoute(start, destination.coords);
+
+    try {
+      const roads = await fetchAndParseOSMRoads(toOsmBounds(routeBounds));
+      const path = buildShortestRoadPath(roads, start, destination.coords);
+
+      if (path) {
+        addRouteLine(path.coordinates, `Shortest Route to ${destination.name}`);
+        useMapStore.getState().animateViewport({
+          latitude: (start[1] + destination.coords[1]) / 2,
+          longitude: (start[0] + destination.coords[0]) / 2,
+          zoom: 14,
+          pitch: 0,
+        }, 1200);
+
+        return `I used the active rectangle center as the start point and calculated a local OSM road-network route to **${destination.name}**. The route is about **${path.distanceKm.toFixed(2)} km** and is drawn on the map.`;
+      }
+
+      addRoutePreview(start, destination.coords, `Direct Route Preview to ${destination.name}`);
+      return `I found OSM roads for the route area, but they did not form a connected path from the rectangle center to **${destination.name}**. I drew a direct fallback preview instead.`;
+    } catch (err) {
+      const directDistance = distanceKm(start, destination.coords);
+      addRoutePreview(start, destination.coords, `Direct Route Preview to ${destination.name}`);
+      const msg = err instanceof Error ? err.message : 'OSM road lookup failed';
+      return `I could not build a road-network route from OSM for this request (${msg}). I drew a direct fallback preview to **${destination.name}**, about **${directDistance.toFixed(2)} km** from the rectangle center.`;
+    }
   }
 
   if (/\b(nearest|closest|nearby)\b/.test(lowerQ) && /\b(hospital|hospitals|clinic|healthcare)\b/.test(lowerQ)) {

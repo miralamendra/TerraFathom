@@ -89,11 +89,6 @@ const LINE_WIDTH_STOPS: Record<SpaceSyntaxScale, Array<[number, number]>> = {
   '10km': [[4, 0.24], [7, 0.38], [10, 0.72], [13, 1.18], [16, 1.8], [20, 2.5]],
 };
 
-const LINE_OPACITY_STOPS: Record<SpaceSyntaxScale, Array<[number, number]>> = {
-  '500m': [[8, 0.18], [10, 0.42], [12, 0.82], [13, 0.96], [16, 1]],
-  '10km': [[4, 0.18], [7, 0.38], [10, 0.65], [13, 0.88], [16, 1]],
-};
-
 export function prefetchSpaceSyntaxDatasets(): void {
   // No-op: PMTiles tiles are now range-requested on demand per viewport
 }
@@ -353,7 +348,8 @@ function buildCasingWidthExpression(scale: SpaceSyntaxScale, strokeWidth: number
 }
 
 function buildOpacityExpression(scale: SpaceSyntaxScale, opacity: number) {
-  return buildZoomExpression(LINE_OPACITY_STOPS[scale], opacity, 0);
+  void scale;
+  return Math.max(0, Math.min(1, opacity));
 }
 
 export function buildColorRampExpression(
@@ -432,7 +428,7 @@ export function buildColorRampExpression(
 
 export function loadSpaceSyntaxPMTilesLayer(
   map: maplibregl.Map,
-  metric: SpaceSyntaxMetric = 'BtA500',
+  metric: SpaceSyntaxMetric = 'BtA500_norm',
   configOverrides?: Partial<LayerConfig>,
   scale: SpaceSyntaxScale = '500m'
 ): void {
@@ -489,15 +485,7 @@ export function loadSpaceSyntaxPMTilesLayer(
           paint: {
             'line-width': casingWidthExpression as any,
             'line-color': '#06080d',
-            'line-opacity': [
-              'interpolate',
-              ['linear'],
-              ['zoom'],
-              ...LINE_OPACITY_STOPS[scale].flatMap(([zoom, value]) => [
-                zoom,
-                Math.max(0, Math.min(0.18, value * opacity * 0.18)),
-              ]),
-            ] as any,
+            'line-opacity': Math.max(0, Math.min(0.18, opacity * 0.18)),
           },
         };
 
@@ -875,15 +863,7 @@ export function updateSpaceSyntaxStyleFromLayerConfig(
     if (config.opacity !== undefined) {
       map.setPaintProperty(layerId, 'line-opacity', buildOpacityExpression(layerScale, config.opacity) as any);
       if (map.getLayer(casingLayerId)) {
-        map.setPaintProperty(casingLayerId, 'line-opacity', [
-          'interpolate',
-          ['linear'],
-          ['zoom'],
-          ...LINE_OPACITY_STOPS[layerScale].flatMap(([zoom, value]) => [
-            zoom,
-            Math.max(0, Math.min(0.18, value * config.opacity! * 0.18)),
-          ]),
-        ] as any);
+        map.setPaintProperty(casingLayerId, 'line-opacity', Math.max(0, Math.min(0.18, config.opacity * 0.18)));
       }
     }
 

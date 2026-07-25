@@ -179,7 +179,7 @@ export async function loadSampleDataset(
     // High-performance vector path for bundled Space Syntax networks.
     if (sampleId.includes('space-syntax')) {
       const is500 = sampleId.includes('500m');
-      const metric = is500 ? 'BtA500' : 'BtA10000';
+      const metric = is500 ? 'BtA500_norm' : 'BtA10000_norm';
       
       const tryLoadLayer = (attempts = 0) => {
         const map = getMapInstance();

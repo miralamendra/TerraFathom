@@ -37,10 +37,10 @@ const normalizeSpaceSyntaxField = (field: string | undefined, scale: SpaceSyntax
     return scale === '10km' ? 'MAD10000' : 'MAD500';
   }
   if (lower.includes('bta') || lower.includes('choice')) {
-    return scale === '10km' ? 'BtA10000' : 'BtA500';
+    return scale === '10km' ? 'BtA10000_norm' : 'BtA500_norm';
   }
 
-  return field.replace(/_norm$/i, '');
+  return field;
 };
 
 const normalizeSpaceSyntaxConfig = (
